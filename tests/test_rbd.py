@@ -169,6 +169,18 @@ def test_bridge_reliability_matches_the_closed_form():
     assert 1 - q == pytest.approx(2 * r**2 + 2 * r**3 - 5 * r**4 + 2 * r**5, rel=1e-12)
 
 
+def test_bridge_with_unequal_blocks_matches_the_decomposition_on_e():
+    # With E working the bridge is (A || C) then (B || D); with E failed it is
+    # (A then B) || (C then D).
+    rbd = load("rbd_bridge.json")
+    q = {b: _registry(rbd, {})[b]["prob"] for b in "ABCDE"}
+    r = {b: 1 - q[b] for b in q}
+    works = (r["E"] * (1 - q["A"] * q["C"]) * (1 - q["B"] * q["D"])
+             + q["E"] * (1 - (1 - r["A"] * r["B"]) * (1 - r["C"] * r["D"])))
+    assert analyze(rbd)["Q"] == pytest.approx(1 - works, rel=1e-12)
+    assert analyze(rbd, r, success_mode=True)["Q"] == pytest.approx(works, rel=1e-12)
+
+
 def test_success_mode_reads_block_probabilities_as_reliabilities():
     rbd = load("rbd_cooling.json")
     probs = {b: 1 - q for b, q in

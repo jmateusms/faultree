@@ -369,11 +369,26 @@ def test_server_json_endpoints(server):
     assert status == 200 and json.loads(body)["columns"] == {"S": [0.02]}
     status, _, body = call(server + "/api/import", {"data": load("flat_tree.json")})
     assert status == 200 and json.loads(body)["format"] == "flat"
+    rbd = load("rbd_bridge.json")
+    status, _, body = call(server + "/api/import", {"data": rbd})
+    imported = json.loads(body)
+    assert status == 200 and imported["format"] == "rbd" and imported["tree"]["gate"] == "AND"
+    status, _, body = call(server + "/api/rbd", {"tree": imported["tree"]})
+    assert status == 200 and json.loads(body)["rbd"] == rbd
+    status, _, body = call(server + "/api/analyze", {"tree": imported["tree"], "path_order": 2})
+    paths = json.loads(body)["path_sets"]
+    assert status == 200 and [row["events"] for row in paths["rows"]] == [["A", "B"], ["C", "D"]]
+    assert not paths["complete"] and paths["complete_to_order"] == 2
 
 
 def test_server_reports_bad_input_as_400(server):
     for path, body in [("/api/analyze", {"tree": {"id": "T", "gate": "AND", "children": []}}),
                        ("/api/analyze", {}),
+                       ("/api/analyze", {"tree": load("basic_tree.json"), "path_order": 0}),
+                       ("/api/rbd", {}),
+                       ("/api/rbd", {"tree": {"id": "T", "gate": "NAND", "children": [{"id": "A"}]}}),
+                       ("/api/import", {"data": {"model": "rbd", "id": "S", "structure": ["series"],
+                                                 "blocks": [{"id": "A"}]}}),
                        ("/api/whatif", {"tree": load("basic_tree.json"), "forced": {"X": "failed"}}),
                        ("/api/uncertainty", {"tree": load("basic_tree.json")})]:
         status, _, raw = call(server + path, body)
