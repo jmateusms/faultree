@@ -348,6 +348,8 @@ def _rbd(*blocks, structure="series", **extra):
     (_rbd({"id": "A"}, {"id": "B"}, {"id": "C", "kind": "conditioning"}, structure="parallel"),
      "parallel group of two"),
     (_rbd({"id": "S", "switch": "half"}), "must be \"open\""),
+    (_rbd({"id": "S", "switch": ["open"]}), "must be \"open\""),
+    (_rbd({"id": "G", "structure": ["series"], "blocks": [{"id": "A"}]}), "has structure"),
     (_rbd({"id": "S", "switch": "open", "prob": 0.1}), "only its position"),
     (_rbd({"id": "G", "gate": "OR", "children": []}), "fault-tree fields"),
     (_rbd({"id": "G", "blocks": [{"id": "A"}]}), "'blocks' but no 'structure'"),
@@ -360,6 +362,16 @@ def _rbd(*blocks, structure="series", **extra):
 def test_invalid_diagrams_are_rejected(rbd, message):
     with pytest.raises(ValueError, match=message.replace("(", r"\(").replace(")", r"\)")):
         normalize_tree(rbd)
+
+
+@pytest.mark.parametrize("marker", [{}, {"model": "RBD"}])
+def test_a_diagram_without_its_marker_is_not_read_as_one_event(marker):
+    rbd = {**load("rbd_bridge.json"), **marker}
+    if not marker:
+        del rbd["model"]
+    for run in (normalize_tree, minimal_cut_sets, minimal_path_sets, engine.import_tree):
+        with pytest.raises(ValueError, match='not marked "model": "rbd"'):
+            run(rbd)
 
 
 def test_conflicting_repeated_ids_are_rejected_after_conversion():

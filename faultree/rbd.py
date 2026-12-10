@@ -161,7 +161,7 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
         node = {"id": item["id"]}
         if kind == "switch":
             state = item["switch"]
-            if state not in SWITCH_STATES:
+            if not isinstance(state, str) or state not in SWITCH_STATES:
                 raise ValueError(
                     f"Switch '{item['id']}' must be \"open\" (path cut: the event "
                     "occurred) or \"closed\" (a wire)")
@@ -186,7 +186,7 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
     def convert_group(item: Dict[str, Any], parent: Optional[str], index: int,
                       where: str) -> Dict[str, Any]:
         structure = item["structure"]
-        if structure not in STRUCTURES:
+        if not isinstance(structure, str) or structure not in STRUCTURES:
             raise ValueError(
                 f"RBD group at {where} has structure {structure!r}; expected one of "
                 + ", ".join(STRUCTURES))
