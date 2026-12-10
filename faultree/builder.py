@@ -658,6 +658,11 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
     if is_rbd(tree):
         # A reliability block diagram: analyzed as its fault tree (faultree.rbd).
         tree = rbd_to_tree(tree)
+    elif "structure" in tree and "blocks" in tree:
+        # Without the marker the group would be read as one basic event.
+        raise ValueError(
+            "The model has 'structure' and 'blocks', as a reliability block diagram, "
+            "but is not marked \"model\": \"rbd\"")
     if "ft_nodes" in tree and "be_nodes" in tree:
         for kind in ("ft_nodes", "be_nodes"):
             if not isinstance(tree[kind], list):

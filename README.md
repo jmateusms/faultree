@@ -309,8 +309,9 @@ and the GUI accept it:
   out is complete; otherwise `complete` is checked on the BDD, and an
   incomplete list is complete up to `complete_to_order`.
 
-`examples/rbd_cooling.json` uses every element. The GUI draws any model as a
-block diagram (the Blocks view) and saves it as an RBD.
+`examples/rbd_cooling.json` has series, parallel and k-out-of-n groups, a
+switch, a repeated block and an undeveloped block. The GUI draws any model as
+a block diagram (the Blocks view) and saves it as an RBD.
 
 Every basic event must have a probability (from the tree, `--probs`, or a
 probability file); a missing probability is an error unless
