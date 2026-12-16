@@ -73,6 +73,21 @@
   non-negative terms (compensated), so results agree with the previous method
   to about 1e-15 relative, rare events included; keys, types and shapes are
   unchanged.
+- `wmc()` walks the BDD with an explicit stack on the raw node references:
+  same sums in the same order, about 6x faster (2.6 s to 0.46 s on an
+  819k-node BDD).
+
+### Fixed
+- Trees with about a thousand basic events or more raised `RecursionError`:
+  dd's BDD recurses once per variable level. Building, restricting and
+  counting now raise Python's recursion limit by three frames per level
+  while they run (thread-safe, restored afterwards), and `wmc()` no longer
+  recurses.
+- AND and OR gates with many inputs took quadratic time to build: the
+  inputs were folded one at a time, each step walking the whole result.
+  They are now joined pairwise. analyze() on a 3000-input OR gate takes
+  0.14 s (10.4 s before, once the recursion limit allowed it); the
+  60-event random benchmark tree compiles in 3.5 s instead of 6.1 s.
 
 ## 0.4.0 — 2026-10-08
 

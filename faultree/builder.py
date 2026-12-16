@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -9,6 +10,8 @@ import math
 import numpy as np
 import os
 import re
+import sys
+import threading
 
 try:
     from dd.autoref import BDD, Function
@@ -17,6 +20,34 @@ except Exception as e:
 
 from .dynamic import DEFAULT_PAND_STEPS, PandResult, check_pand, is_pand, module_members, quantify_pand
 from .rbd import is_rbd, rbd_to_tree
+
+
+_recursion_lock = threading.Lock()
+_recursion_needs: List[int] = []
+_recursion_base = 0
+
+
+@contextmanager
+def recursion_room(levels: int):
+    """Raise Python's recursion limit while a BDD of ``levels`` variables is
+    built or restricted: dd's pure-Python BDD recurses once per level, so a
+    tree of about a thousand events or more hit the default limit of 1000.
+    The limit is global to the interpreter; it stays at the largest need of
+    the threads inside this context and returns to its value when the last
+    one leaves."""
+    global _recursion_base
+    with _recursion_lock:
+        if not _recursion_needs:
+            _recursion_base = sys.getrecursionlimit()
+        need = _recursion_base + 3 * levels
+        _recursion_needs.append(need)
+        sys.setrecursionlimit(max(_recursion_needs))
+    try:
+        yield
+    finally:
+        with _recursion_lock:
+            _recursion_needs.remove(need)
+            sys.setrecursionlimit(max(_recursion_needs, default=_recursion_base))
 
 
 @dataclass(frozen=True)
@@ -265,16 +296,16 @@ def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dic
         return bdd.var(str(n["id"]))
 
     def combine(kind: str, k: Optional[int], parts: List[Function]) -> Function:
-        if kind == "AND":
-            r = bdd.true
-            for f in parts:
-                r = bdd.apply('&', r, f)
-            return r
-        if kind == "OR":
-            r = bdd.false
-            for f in parts:
-                r = bdd.apply('|', r, f)
-            return r
+        if kind in ("AND", "OR"):
+            # Pairwise, not left to right: folding n inputs one at a time
+            # re-walks the growing result each step, O(n^2) for a wide gate.
+            op = '&' if kind == "AND" else '|'
+            if not parts:
+                return bdd.true if kind == "AND" else bdd.false
+            while len(parts) > 1:
+                parts = [bdd.apply(op, parts[i], parts[i + 1]) if i + 1 < len(parts) else parts[i]
+                         for i in range(0, len(parts), 2)]
+            return parts[0]
         if kind == "EXACTLY_K":
             return exactly_k(bdd, parts, k)
         if kind == "NOT_EXACTLY_K":
@@ -283,7 +314,8 @@ def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dic
             return _at_least_k(bdd, parts, k, {})
         raise ValueError(f"Unsupported gate kind: {kind}")
 
-    return _walk(node, registry, success_mode, leaf, combine)
+    with recursion_room(len(bdd.vars)):
+        return _walk(node, registry, success_mode, leaf, combine)
 
 
 def node_to_expr(node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, use_names: bool = False, success_mode: bool = False) -> str:
@@ -626,31 +658,27 @@ def wmc(bdd: BDD, func: Function, var_prob: Dict[str, Any], allow_missing: bool 
     turn the engine's relative accuracy into ~1e-16 absolute and floor
     rare-event probabilities to 0; pushing the complement down keeps every
     partial result a non-negative sum of products."""
-    memo: Dict[int, Any] = {}
-
-    def rec(u: Function) -> Any:
-        if u == bdd.true:
-            return 1.0
-        if u == bdd.false:
-            return 0.0
-        key = int(u)
-        r = memo.get(key)
-        if r is None:
-            pv = _event_probability(var_prob, u.var, allow_missing)
-            hi, lo = u.high, u.low
-            if u.negated:
-                hi, lo = ~hi, ~lo
-            r = pv * rec(hi) + (1.0 - pv) * rec(lo)
-            memo[key] = r
-        return r
-
-    try:
-        return rec(func)
-    finally:
-        # rec refers to itself, so this frame lives until the cycle collector
-        # runs; with array probabilities the memo would hold one array per
-        # BDD node until then.
-        memo.clear()
+    manager = func.manager
+    true_ref = bdd.true.node
+    memo: Dict[int, Any] = {true_ref: 1.0, -true_ref: 0.0}
+    # An explicit stack: recursion would go one Python frame deep per level.
+    stack = [func.node]
+    while stack:
+        u = stack[-1]
+        if u in memo:
+            stack.pop()
+            continue
+        level, low, high = manager.succ(u)
+        if u < 0:
+            low, high = -low, -high
+        pending = [c for c in (high, low) if c not in memo]
+        if pending:
+            stack.extend(pending)
+            continue
+        stack.pop()
+        pv = _event_probability(var_prob, manager.var_at_level(level), allow_missing)
+        memo[u] = pv * memo[high] + (1.0 - pv) * memo[low]
+    return memo[func.node]
 
 
 def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -1019,11 +1047,12 @@ _ONE_PASS_IMPORTANCE = True
 def _conditional_q_per_event(bdd: BDD, top: Function, var_prob: Dict[str, Any],
                              events: List[str], allow_missing: bool,
                              top_q: Any) -> Dict[str, Dict[str, Any]]:
-    return {
-        event: {"true": wmc(bdd, bdd.let({event: True}, top), var_prob, allow_missing=allow_missing),
-                "false": wmc(bdd, bdd.let({event: False}, top), var_prob, allow_missing=allow_missing)}
-        for event in events
-    }
+    with recursion_room(len(bdd.vars)):
+        return {
+            event: {"true": wmc(bdd, bdd.let({event: True}, top), var_prob, allow_missing=allow_missing),
+                    "false": wmc(bdd, bdd.let({event: False}, top), var_prob, allow_missing=allow_missing)}
+            for event in events
+        }
 
 
 def _add(total: Optional[Tuple[Any, Any]], value: Any) -> Tuple[Any, Any]:
@@ -1198,8 +1227,9 @@ def _conditional_q_one_pass(bdd: BDD, top: Function, var_prob: Dict[str, Any],
                 else:
                     value = _total(_add(skip, _total(sums[slot])))
                     if np.ndim(value) and np.ptp(value) <= 1e-9 * np.max(np.abs(value)):
-                        value = wmc(bdd, bdd.let({event: key == "true"}, top), var_prob,
-                                    allow_missing=allow_missing)
+                        with recursion_room(n_levels):
+                            restricted = bdd.let({event: key == "true"}, top)
+                        value = wmc(bdd, restricted, var_prob, allow_missing=allow_missing)
                     # Rounding of a sum of terms may pass 1 by an ulp.
                     value = np.minimum(value, 1.0) if np.ndim(value) else min(value, 1.0)
                 values[key] = value
