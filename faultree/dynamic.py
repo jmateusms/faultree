@@ -569,8 +569,8 @@ def _wmc_on_grid(bdd: Any, function: Any, cdf: Dict[str, np.ndarray], size: int)
     """``wmc`` of a BDD on the grid, a slice of points at a time: its memo
     holds one array per BDD node, so a large subtree (a wide K_OF_N) on the
     whole grid would hold nodes x points values."""
-    from .builder import wmc
-    chunk = max(256, MAX_WMC_VALUES // max(1, int(function.dag_size)))
+    from .builder import dag_size, wmc
+    chunk = max(256, MAX_WMC_VALUES // max(1, dag_size(function)))
     out = np.empty(size)
     for start in range(0, size, chunk):
         part = {nid: values[start:start + chunk] for nid, values in cdf.items()}

@@ -96,3 +96,16 @@ def test_wide_trees_in_threads():
     for t in threads:
         t.join()
     assert not errors, errors
+
+
+def test_gui_point_analysis_and_ordering_benchmark():
+    from faultree.builder import benchmark_orderings
+    from faultree.gui.engine import analyze_point
+
+    tree = _or_of_ands(1000)
+    out = analyze_point(tree)
+    assert out["bdd"]["top_nodes"] == 2001
+    assert out["Q"] == pytest.approx(-np.expm1(1000 * np.log1p(-1e-6)), rel=1e-12)
+    events = [f"{x}{i}" for i in range(1000) for x in "AB"]
+    [row] = benchmark_orderings(tree, [events])
+    assert row["top_bdd_nodes"] == 2001
