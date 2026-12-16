@@ -26,6 +26,41 @@ _recursion_lock = threading.Lock()
 _recursion_needs: List[int] = []
 _recursion_base = 0
 
+#: Python frames that fit in one MiB of C stack before 3.11, with a margin:
+#: on 3.10, a wide OR gate crashed the interpreter at 9000 frames of dd's
+#: ``_ite`` on an 8 MiB stack and raised RecursionError at 8000.
+_FRAMES_PER_MIB_BEFORE_311 = 750
+
+
+def _recursion_cap(version: Tuple[int, int], stack_bytes: Optional[int]) -> Optional[int]:
+    """The highest safe recursion limit: before 3.11 each Python call also
+    takes C stack, so a limit set too high segfaults instead of raising
+    RecursionError. None (3.11 and later) means no cap; an unknown stack
+    gives 0, which keeps the current limit."""
+    if version >= (3, 11):
+        return None
+    if not stack_bytes:
+        return 0
+    return int(stack_bytes / 2 ** 20 * _FRAMES_PER_MIB_BEFORE_311)
+
+
+def _stack_bytes() -> Optional[int]:
+    """The smaller of the main thread's and new threads' C stacks."""
+    try:
+        import resource
+    except ImportError:  # Windows: stack sizes are set at link time
+        return None
+    soft = resource.getrlimit(resource.RLIMIT_STACK)[0]
+    if soft == resource.RLIM_INFINITY:
+        # glibc gives new threads 2 MiB when the stack limit is unlimited.
+        soft = 2 * 2 ** 20
+    if soft <= 0:
+        return None
+    return min(soft, threading.stack_size() or soft)
+
+
+_RECURSION_CAP = _recursion_cap(sys.version_info[:2], _stack_bytes())
+
 
 @contextmanager
 def recursion_room(levels: int):
@@ -34,12 +69,15 @@ def recursion_room(levels: int):
     tree of about a thousand events or more hit the default limit of 1000.
     The limit is global to the interpreter; it stays at the largest need of
     the threads inside this context and returns to its value when the last
-    one leaves."""
+    one leaves. Before Python 3.11 it stays below what the C stack holds, so
+    a tree too wide for it raises RecursionError rather than crashing."""
     global _recursion_base
     with _recursion_lock:
         if not _recursion_needs:
             _recursion_base = sys.getrecursionlimit()
         need = _recursion_base + 3 * levels
+        if _RECURSION_CAP is not None:
+            need = min(need, max(_recursion_base, _RECURSION_CAP))
         _recursion_needs.append(need)
         sys.setrecursionlimit(max(_recursion_needs))
     try:
