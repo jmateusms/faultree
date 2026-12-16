@@ -4,7 +4,7 @@ from itertools import combinations
 from typing import Any, Dict, FrozenSet, List, Set
 
 from .builder import (_children_of, _gate_semantics, _is_leaf, _leaf_id, _walk, compile_tree,
-                      normalize_tree, gather_nodes, collect_basic_events)
+                      normalize_tree, gather_nodes, collect_basic_events, recursion_room)
 from .dynamic import is_pand
 
 
@@ -41,31 +41,32 @@ def minimal_cut_sets(tree: Dict[str, Any], *, max_order: int = 6,
     cuts = []
     checked = 0
     reason = None
-    covered = compiled.bdd.false
-    for order in range(min(max_order, len(events)) + 1):
-        for candidate_tuple in combinations(events, order):
-            if checked >= max_candidates:
-                reason = "max_candidates"
+    with recursion_room(len(compiled.bdd.vars)):
+        covered = compiled.bdd.false
+        for order in range(min(max_order, len(events)) + 1):
+            for candidate_tuple in combinations(events, order):
+                if checked >= max_candidates:
+                    reason = "max_candidates"
+                    break
+                checked += 1
+                candidate = frozenset(candidate_tuple)
+                if any(cut.issubset(candidate) for cut in cuts):
+                    continue
+                assignment = {event: event in candidate for event in events}
+                if compiled.bdd.let(assignment, compiled.top) == compiled.bdd.true:
+                    cuts.append(candidate)
+                    function = compiled.bdd.true
+                    for event in candidate_tuple:
+                        function &= compiled.bdd.var(event)
+                    covered |= function
+                    if covered == compiled.top:
+                        break
+                    if len(cuts) >= max_sets:
+                        reason = "max_sets"
+                        break
+            if reason or covered == compiled.top:
                 break
-            checked += 1
-            candidate = frozenset(candidate_tuple)
-            if any(cut.issubset(candidate) for cut in cuts):
-                continue
-            assignment = {event: event in candidate for event in events}
-            if compiled.bdd.let(assignment, compiled.top) == compiled.bdd.true:
-                cuts.append(candidate)
-                function = compiled.bdd.true
-                for event in candidate_tuple:
-                    function &= compiled.bdd.var(event)
-                covered |= function
-                if covered == compiled.top:
-                    break
-                if len(cuts) >= max_sets:
-                    reason = "max_sets"
-                    break
-        if reason or covered == compiled.top:
-            break
-    complete = covered == compiled.top
+        complete = covered == compiled.top
     if not complete and reason is None:
         reason = "max_order"
     return {"cut_sets": [sorted(cut) for cut in cuts], "complete": complete,
@@ -222,15 +223,16 @@ def minimal_path_sets(tree: Dict[str, Any], *, max_order: int = 10,
         compiled = compile_tree(normalized, include_expressions=False)
         bdd, budget = compiled.bdd, len(compiled.bdd) + MAX_CHECK_NODES
         covered, complete = bdd.false, False
-        for s in found:
-            works = bdd.true
-            for event in s:
-                works &= ~bdd.var(event)
-            covered |= works
-            if len(bdd) > budget:
-                break
-        else:
-            complete = covered == ~compiled.top
+        with recursion_room(len(bdd.vars)):
+            for s in found:
+                works = bdd.true
+                for event in s:
+                    works &= ~bdd.var(event)
+                covered |= works
+                if len(bdd) > budget:
+                    break
+            else:
+                complete = covered == ~compiled.top
     reason = None if complete else state["cause"] or "max_order"
     return {"path_sets": [sorted(s) for s in found], "complete": complete,
             "truncated": not complete, "reason": reason,
