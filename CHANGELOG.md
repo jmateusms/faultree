@@ -83,6 +83,11 @@
   counting now raise Python's recursion limit by three frames per level
   while they run (thread-safe, restored afterwards), and `wmc()` no longer
   recurses.
+- Before Python 3.11, where each Python call also takes C stack, the raised
+  limit stays within the thread's C stack (750 frames per MiB), so a tree
+  too wide for it raises `RecursionError` instead of crashing the
+  interpreter; on Python 3.10 with an 8 MiB stack that is above about
+  6000 events in one gate.
 - AND and OR gates with many inputs took quadratic time to build: the
   inputs were folded one at a time, each step walking the whole result.
   They are now joined pairwise. analyze() on a 3000-input OR gate takes

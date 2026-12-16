@@ -3,13 +3,15 @@
 dd's BDD and the model count recurse once per variable level, so a tree
 with about a thousand events or more raised RecursionError.
 """
+import subprocess
 import sys
 import threading
 
 import numpy as np
 import pytest
 
-from faultree.builder import analyze, build, compile_tree, compute_event_probabilities, wmc
+from faultree.builder import (_recursion_cap, analyze, build, compile_tree,
+                              compute_event_probabilities, wmc)
 from faultree.cutsets import minimal_cut_sets, minimal_path_sets
 
 N = 3000
@@ -109,3 +111,26 @@ def test_gui_point_analysis_and_ordering_benchmark():
     events = [f"{x}{i}" for i in range(1000) for x in "AB"]
     [row] = benchmark_orderings(tree, [events])
     assert row["top_bdd_nodes"] == 2001
+
+
+def test_recursion_cap_follows_the_c_stack():
+    mib = 2 ** 20
+    assert _recursion_cap((3, 11), 8 * mib) is None
+    assert _recursion_cap((3, 13), None) is None
+    assert _recursion_cap((3, 10), 8 * mib) == 6000
+    assert _recursion_cap((3, 10), 2 * mib) == 1500
+    assert _recursion_cap((3, 10), None) == 0
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 11), reason="Python frames use no C stack from 3.11")
+def test_too_wide_for_the_c_stack_raises_instead_of_crashing():
+    # Uncapped, 30000 levels overflowed the 8 MiB C stack of Python 3.10.
+    code = (
+        "from faultree.builder import analyze\n"
+        "tree = {'id': 'TOP', 'gate': 'OR', 'children': "
+        "[{'id': f'E{i}', 'prob': 1e-4} for i in range(30000)]}\n"
+        "try:\n    analyze(tree)\nexcept RecursionError:\n    print('RecursionError')\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() in ("RecursionError", "")
