@@ -50,6 +50,12 @@ def recursion_room(levels: int):
             sys.setrecursionlimit(max(_recursion_needs, default=_recursion_base))
 
 
+def dag_size(function: Function) -> int:
+    """``function.dag_size`` (dd counts the nodes recursively)."""
+    with recursion_room(len(function.bdd.vars)):
+        return function.dag_size
+
+
 @dataclass(frozen=True)
 class CompiledTree:
     """A reusable representation of one normalized fault tree.
@@ -1352,7 +1358,7 @@ def benchmark_orderings(tree: Dict[str, Any], orderings: Iterable[List[str]],
         results.append({
             "ordering": list(compiled.ordering),
             "bdd_nodes": len(compiled.bdd),
-            "top_bdd_nodes": compiled.top.dag_size,
+            "top_bdd_nodes": dag_size(compiled.top),
             "compile_seconds": compile_seconds,
             **measurement,
         })
