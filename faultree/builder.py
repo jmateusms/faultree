@@ -875,6 +875,9 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
         _check_special_events(normalized)
         check_pand(normalized, reachable)
         return normalized
+    top_id = tree.get("id")
+    if top_id is None or (isinstance(top_id, str) and not top_id.strip()):
+        raise ValueError("The top event needs an 'id' (results are keyed by it)")
     # Also validate recursive trees early, before BDD construction or output
     # maps can silently overwrite an id.
     registry: Dict[str, Dict[str, Any]] = {}

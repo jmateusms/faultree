@@ -521,3 +521,28 @@ def test_explicit_independent_resampling_covers_equal_length_marginals():
     values = np.arange(100) / 100
     aligned = align_probabilities({"a": values, "b": values}, resample_independent=True, seed=1)
     assert not np.array_equal(aligned["a"], aligned["b"])
+
+
+class TestTopEventId(unittest.TestCase):
+    def test_missing_or_empty_top_id_is_a_value_error(self):
+        from faultree.builder import analyze
+        child = [{"id": "A", "prob": 0.1}]
+        for top in ({"gate": "OR", "children": child},
+                    {"id": None, "gate": "OR", "children": child},
+                    {"id": " ", "gate": "OR", "children": child}):
+            with self.assertRaisesRegex(ValueError, "top event needs an 'id'"):
+                analyze(top)
+
+    def test_cli_names_the_missing_top_id(self):
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump({"gate": "OR", "children": [{"id": "A", "prob": 0.1}]}, fh)
+        try:
+            run = subprocess.run([sys.executable, "-m", "faultree", fh.name],
+                                 capture_output=True, text=True)
+        finally:
+            os.unlink(fh.name)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("top event needs an 'id'", run.stderr)
