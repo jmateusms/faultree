@@ -93,6 +93,10 @@
   They are now joined pairwise. analyze() on a 3000-input OR gate takes
   0.14 s (10.4 s before, once the recursion limit allowed it); the
   60-event random benchmark tree compiles in 3.5 s instead of 6.1 s.
+- A tree whose top event has no `id` (or a null or blank one) raised a bare
+  `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
+  analyzed under the id `"None"`. Both are now a `ValueError` that names the
+  missing top-event id.
 
 ## 0.4.0 — 2026-10-08
 
