@@ -10,7 +10,7 @@ A Python tool for Fault Tree Analysis (FTA) using Ordered Binary Decision Diagra
   PRIORITY AND (from failure-time models, for independent modules), and
   the NUREG-0492 primary events: basic, undeveloped, house and conditioning.
 - Exact top-event and intermediate-event probabilities in O(|BDD|) time
-  (memoized Shannon cofactor recursion) — repeated/shared events are handled
+  (memoized Shannon cofactor recursion). Repeated/shared events are handled
   exactly, with no cut-set approximations.
 - Reliability block diagrams (series, parallel, k-out-of-n, switches,
   repeated blocks) are analyzed as their fault trees, and models convert
@@ -155,8 +155,8 @@ From a checkout of this repository:
 pip install -e ".[server,test]"
 ```
 
-## Tree Format
-- **Fields**:
+## Tree format
+- Fields:
   - `id` (string): Unique identifier for the event.
   - `name` (string): Descriptive name.
   - `event_type`: `top`, `intermediate`, `basic`, `undeveloped`, `house` or
@@ -316,10 +316,10 @@ Every basic event must have a probability (from the tree, `--probs`, or a
 probability file); a missing probability is an error unless
 `--assume-missing-zero` is passed.
 
-## Supported Formats
+## Supported formats
 Faultree supports two JSON formats (auto-detected):
-1. **Recursive Tree** (standard): Nodes nested within `children`.
-2. **Flat List**: Nodes defined in `ft_nodes` and `be_nodes` lists, with
+1. Recursive tree (standard): nodes nested within `children`.
+2. Flat list: nodes defined in `ft_nodes` and `be_nodes` lists, with
    `branches` referencing child IDs.
 
 Event IDs must identify one definition. Repeating an identical definition is
@@ -385,7 +385,7 @@ to expose it):
 faultree --serve
 ```
 
-**Example request**:
+Example request:
 
 ```bash
 curl -X POST http://localhost:8000/analyze \
@@ -403,12 +403,12 @@ curl -X POST http://localhost:8000/analyze \
 ```
 
 ## Features
-- **Logic Gates**: AND, OR, XOR (exactly one), K-of-N (at least k), INHIBIT,
+- Logic gates: AND, OR, XOR (exactly one), K-of-N (at least k), INHIBIT,
   PRIORITY AND (independent modules, from failure-time models); house
   (switch) and conditioning events.
-- **Exact quantification**: weighted model counting via the BDD cofactor
-  recursion — linear in BDD size, exact for repeated/shared events.
-- **Importance measures** (`analyze()`, `--structured`; fault-tree mode):
+- Exact quantification: weighted model counting via the BDD cofactor
+  recursion, linear in BDD size and exact for repeated/shared events.
+- Importance measures (`analyze()`, `--structured`; fault-tree mode):
   Birnbaum, criticality `(Q − Q0)/Q`, risk achievement worth (RAW) and risk
   reduction worth (RRW), computed exactly on the BDD for every basic event,
   also elementwise for sample vectors. Criticality equals the risk-decrease
@@ -418,25 +418,25 @@ curl -X POST http://localhost:8000/analyze \
   on a 150-event tree with a 13k-node BDD, analyze() takes 0.31 s, against
   9.1 s with one restriction and model count per event (one machine, best
   of three).
-- **Minimal cut sets** (`minimal_cut_sets()`, `--cut-sets`): computed from
+- Minimal cut sets (`minimal_cut_sets()`, `--cut-sets`): computed from
   the BDD (Rauzy's minimal solutions) for monotone AND/OR/K-of-N trees of
   any size, exact up to a maximum order, with an explicit completeness
   flag.
-- **Dual tree mode**: reliability/success probability from the same tree.
-- **Reliability block diagrams**: series, parallel, k-out-of-n:G groups,
+- Dual tree mode: reliability/success probability from the same tree.
+- Reliability block diagrams: series, parallel, k-out-of-n:G groups,
   switches, repeated blocks and fault-tree blocks, analyzed as their fault
   trees; `rbd_to_tree()`/`tree_to_rbd()` (`--to-ft`/`--to-rbd`) and minimal
   path sets (`minimal_path_sets()`, `--path-sets`).
-- **Sampled probabilities**: equal-length array-valued probabilities are joint
+- Sampled probabilities: equal-length array-valued probabilities are joint
   samples and propagate elementwise. Unequal lengths are rejected by default;
   `--resample-independent` explicitly bootstraps independent marginals and
   therefore discards joint alignment. `--shuffle` uses a shared permutation.
-- **Symbolic output**: algebraic expressions (e.g. `(A + B * C)`).
-- **Ref/clones**: reuse events within the same tree using `{"ref": "ID"}`
+- Symbolic output: algebraic expressions (e.g. `(A + B * C)`).
+- Ref/clones: reuse events within the same tree using `{"ref": "ID"}`
   (cycles are detected and rejected).
-- **API**: FastAPI server (`/analyze`, `/health`) for integrating with other
+- API: FastAPI server (`/analyze`, `/health`) for integrating with other
   tools.
-- **GUI**: `faultree gui`, a local web interface (standard library only).
+- GUI: `faultree gui`, a local web interface (standard library only).
 
 ## Development
 
@@ -453,25 +453,25 @@ covers regression cases (success-mode XOR duality, cycle detection, input
 validation, server behavior).
 
 ## Backlog
-- **Minimal Cut Sets at scale**: ZBDD-based extraction beyond the bounded
+- Minimal cut sets at scale: ZBDD-based extraction beyond the bounded
   enumeration.
-- **Variable Ordering**: Heuristics and `dd` sifting for BDD size reduction.
-- **Time-Dependent Analysis**: the GUI computes event probabilities from
+- Variable ordering: heuristics and `dd` sifting for BDD size reduction.
+- Time-dependent analysis: the GUI computes event probabilities from
   failure models at one mission time; next: Q(t) curves, repairable
   components (availability), failure models in the engine and CLI, and
   uncertainty on model parameters (e.g. on λ).
-- **Sound Uncertainty Propagation**: jointly sampled Monte Carlo / LHS with
+- Sound uncertainty propagation: jointly sampled Monte Carlo / LHS with
   percentile bounds (replacing per-event resampling).
-- **Common-Cause Failure**: beta-factor / MGL / alpha-factor groups.
-- **Transfer Symbols**: Split trees across multiple files (`transfer_in`).
-- **Dynamic gates**: spare, sequence and functional-dependency gates, and
+- Common-cause failure: beta-factor / MGL / alpha-factor groups.
+- Transfer symbols: split trees across multiple files (`transfer_in`).
+- Dynamic gates: spare, sequence and functional-dependency gates, and
   PRIORITY AND gates that share events with the rest of the tree (Markov or
   sequence-BDD methods); uncertainty on failure-model parameters.
-- **Open-PSA MEF**: import/export for ecosystem interoperability.
-- **Reliability block diagrams**: network diagrams (bridges) given as blocks
+- Open-PSA MEF: import/export for ecosystem interoperability.
+- Reliability block diagrams: network diagrams (bridges) given as blocks
   and connections, compiled through their minimal paths, with a graph editor
   in the GUI.
-- **Frontend**: the local GUI (`faultree gui`) covers editing, exact results,
+- Frontend: the local GUI (`faultree gui`) covers editing, exact results,
   cut sets, importance, what-if and uncertainty. Next: navigation of large
   trees (collapse branches, search), state-of-knowledge correlation between
   identical components in the uncertainty analysis, and a Pyodide build that
@@ -529,4 +529,4 @@ If you use faultree in academic work, please cite it: GitHub's **Cite this repos
 
 ## License
 
-BSD 3-Clause — see [LICENSE](https://github.com/jmateusms/faultree/blob/main/LICENSE).
+BSD 3-Clause. See [LICENSE](https://github.com/jmateusms/faultree/blob/main/LICENSE).
