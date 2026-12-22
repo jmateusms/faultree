@@ -134,6 +134,10 @@
   `AssertionError` with a dump of all its tables. faultree's managers skip
   that check (`faultree.builder.BDD`); the memory is freed as before, and
   the million-node teardown takes 0.09 s.
+- Gates shared by `ref` were walked again at every use when finding the
+  minimal cut sets (in the monotone check and the BDD) and when listing
+  PAND gates, which every analysis does: on a tree with 3022 refs,
+  `minimal_cut_sets()` took 29 s and now takes 0.26 s.
 - A tree whose top event has no `id` (or a null or blank one) raised a bare
   `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
   analyzed under the id `"None"`. Both are now a `ValueError` that names the
