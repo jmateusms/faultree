@@ -287,7 +287,12 @@ def _gate_semantics(node: Dict[str, Any], n_children: int, success_mode: bool) -
         if success_mode:
             return ("AT_LEAST_K", n_children - k + 1)
         return ("AT_LEAST_K", k)
-    raise ValueError(f"Unsupported gate: {gate}")
+    gates = ("AND", "OR", "XOR", "K_OF_N", "INHIBIT", "PAND")
+    if isinstance(gate, str) and gate.strip().upper() in gates:
+        hint = f"gate names are upper case: did you mean '{gate.strip().upper()}'?"
+    else:
+        hint = "the gates are " + ", ".join(gates)
+    raise ValueError(f"Unsupported gate: {gate} ({hint})")
 
 
 def _walk(node: Dict[str, Any],
