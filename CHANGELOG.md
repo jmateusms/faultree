@@ -117,6 +117,9 @@
   of once per enclosing gate, which was quadratic in the depth.
 - When several events inside a PAND gate lacked a failure model, the error
   named the last one; it now names the first, in the order of the inputs.
+- `pand_probabilities()` gave `abs_error_estimate` as a NumPy float64
+  instead of a float when the rounding term was the largest (inputs whose
+  sums the grid integrates exactly, or very rare ones).
 - A tree whose top event has no `id` (or a null or blank one) raised a bare
   `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
   analyzed under the id `"None"`. Both are now a `ValueError` that names the
