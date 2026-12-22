@@ -124,6 +124,20 @@ def test_truncated_cut_sets_are_flagged():
     assert sorted(r["events"][0] for r in cs["rows"]) == ["K2", "T"]
 
 
+def test_cut_sets_of_trees_with_many_events():
+    # 169 sets, which the bounded enumeration (16 events, 10k candidates)
+    # did not reach, and 120 events, past its 32-event limit.
+    cs = engine.analyze_point(load("kn_big.json"))["cut_sets"]
+    assert cs["available"] and cs["complete"] and len(cs["rows"]) == 169
+    tree = {"id": "t", "gate": "OR", "children": [
+        {"id": f"G{i}", "gate": "AND", "children": [leaf(f"A{i}", 0.01), leaf(f"B{i}", 0.02)]}
+        for i in range(60)]}
+    cs = engine.analyze_point(tree, max_order=1)["cut_sets"]
+    assert cs["available"] and cs["rows"] == [] and cs["complete_to_order"] == 1
+    cs = engine.analyze_point(tree)["cut_sets"]
+    assert cs["complete"] and len(cs["rows"]) == 60 and cs["complete_to_order"] is None
+
+
 def test_xor_tree_reports_why_cut_sets_are_unavailable():
     out = engine.analyze_point(load("xor_simple.json"))
     assert out["cut_sets"]["available"] is False
