@@ -59,7 +59,9 @@ def minimal_cut_sets(tree: Dict[str, Any], *, max_order: int = 6,
         result = _enumerate(normalized, events, max_order, max_candidates, max_sets,
                             max_basic_events)
     else:
-        result = _from_bdd(normalized, registry, max_order, max_sets)
+        # No set is longer than the number of events; the ZBDD's counts are
+        # sized by the order.
+        result = _from_bdd(normalized, registry, min(max_order, len(events)), max_sets)
     result.update({
         "basic_events": events, "method": method,
         "limits": {"max_order": max_order, "max_candidates": max_candidates,
