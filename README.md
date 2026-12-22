@@ -481,8 +481,13 @@ validation, server behavior).
 - Assumes independent basic events.
 - Variable ordering is based on traversal order unless specified with
   `--ordering` (which must cover all basic events).
-- The engine (and the underlying `dd` library) is recursive: extremely deep
-  trees/BDDs (~1000 levels) can hit Python's recursion limit.
+- The tree walks use explicit stacks, so the nesting depth of a tree is not
+  bounded by Python's recursion limit (a chain of 5000 nested gates is
+  tested). The `dd` library's BDD recurses once per variable level;
+  faultree raises the recursion limit around it, and on Python 3.10 keeps it
+  within the C stack (about 6000 events in one gate with an 8 MiB stack).
+  Tree files are read with Python's `json` module, which on Python 3.10
+  stops at about 500 nested gates.
 
 ### Minimal cut sets
 

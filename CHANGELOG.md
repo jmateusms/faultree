@@ -107,6 +107,14 @@
   They are now joined pairwise. analyze() on a 3000-input OR gate takes
   0.14 s (10.4 s before, once the recursion limit allowed it); the
   60-event random benchmark tree compiles in 3.5 s instead of 6.1 s.
+- A tree nested about 250 gates deep raised `RecursionError`: the tree
+  walks (`gather_nodes`, the validation of special events and PAND gates,
+  the copy in `compile_tree`, `_walk` behind the BDD and the expressions,
+  and the path-set expansion) recursed once or more per level. They now
+  use explicit stacks; a chain of 5000 nested gates is analyzed, and its
+  cut and path sets found. `compile_tree()` and
+  `compute_event_probabilities()` also build each gate's BDD once instead
+  of once per enclosing gate, which was quadratic in the depth.
 - A tree whose top event has no `id` (or a null or blank one) raised a bare
   `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
   analyzed under the id `"None"`. Both are now a `ValueError` that names the
