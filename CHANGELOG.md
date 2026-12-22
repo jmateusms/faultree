@@ -110,9 +110,13 @@
 - A tree nested about 250 gates deep raised `RecursionError`: the tree
   walks (`gather_nodes`, the validation of special events and PAND gates,
   the copy in `compile_tree`, `_walk` behind the BDD and the expressions,
-  and the path-set expansion) recursed once or more per level. They now
-  use explicit stacks; a chain of 5000 nested gates is analyzed, and its
-  cut and path sets found. `compile_tree()` and
+  and the path-set expansion) recursed once or more per level, as did the
+  flat format's cycle check and expansion, the comparison of a gate
+  repeated literally, `tree_to_rbd()`/`rbd_to_tree()` and the PAND error
+  bounds. They now use explicit stacks; chains of 5000 nested gates are
+  analyzed in all these forms, and their cut and path sets found. Comparing
+  repeated definitions numbers each subtree once, instead of once per
+  enclosing repeat, and the flat cycle check skips nodes already walked. `compile_tree()` and
   `compute_event_probabilities()` also build each gate's BDD once instead
   of once per enclosing gate, which was quadratic in the depth.
 - When several events inside a PAND gate lacked a failure model, the error

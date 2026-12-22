@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from time import perf_counter
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple, Union
 import csv
 import io
 import math
@@ -476,21 +476,92 @@ def node_to_symbolic(node: Dict[str, Any], registry: Optional[Dict[str, Dict[str
     return _walk(node, registry, success_mode, leaf, combine)
 
 
-def _node_signature(value: Any) -> Any:
-    """Return a comparison-safe, deterministic representation of JSON input."""
-    if isinstance(value, dict):
-        return tuple(sorted((str(k), _node_signature(v)) for k, v in value.items()))
-    if isinstance(value, (list, tuple)):
-        return tuple(_node_signature(v) for v in value)
-    if isinstance(value, np.ndarray):
-        return ("ndarray", tuple(_node_signature(v) for v in value.tolist()))
-    if isinstance(value, np.generic):
-        return value.item()
-    return value
+def run_nested(call: Generator[Any, Any, Any]) -> Any:
+    """Run a recursive function written as a generator without Python
+    recursion: it yields each inner call (a generator) and receives its
+    value, or has its exception raised at the ``yield``, as a call would."""
+    stack = [call]
+    value: Any = None
+    error: Optional[BaseException] = None
+    while True:
+        try:
+            inner = stack[-1].throw(error) if error is not None else stack[-1].send(value)
+        except StopIteration as done:
+            stack.pop()
+            value, error = done.value, None
+            if not stack:
+                return value
+            continue
+        except BaseException as raised:
+            stack.pop()
+            if not stack:
+                raise
+            value, error = None, raised
+            continue
+        stack.append(inner)
+        value, error = None, None
+
+
+class _Signatures:
+    """Structural ids of JSON values: two values get the same id when they
+    are equal, dict keys compared as strings and in any order. Each value is
+    numbered from the ids of its items, so nothing recurses, and a dict met
+    again is not walked again (the values must not change meanwhile)."""
+
+    def __init__(self) -> None:
+        self.ids: Dict[Any, int] = {}
+        self.of_dict: Dict[int, int] = {}
+        self.kept: List[Any] = []  # keeps numbered dicts alive, so ids stay theirs
+
+    def number(self, key: Any) -> int:
+        try:
+            return self.ids.setdefault(key, len(self.ids))
+        except TypeError:  # an unhashable leaf
+            return self.ids.setdefault(("repr", repr(key)), len(self.ids))
+
+    def __call__(self, value: Any) -> int:
+        done: List[int] = []
+        stack: List[Tuple[Any, Any]] = [(value, None)]
+        while stack:
+            item, tag = stack.pop()
+            if tag is not None:
+                n, keys = tag[1], tag[2]
+                parts = done[len(done) - n:]
+                del done[len(done) - n:]
+                if tag[0] == "dict":
+                    sig = self.number(("dict", tuple(sorted(zip(keys, parts)))))
+                    self.of_dict[id(item)] = sig
+                    self.kept.append(item)
+                else:
+                    sig = self.number((tag[0], tuple(parts)))
+                done.append(sig)
+            elif isinstance(item, dict):
+                if id(item) in self.of_dict:
+                    done.append(self.of_dict[id(item)])
+                    continue
+                stack.append((item, ("dict", len(item), [str(k) for k in item])))
+                stack.extend((v, None) for v in reversed(list(item.values())))
+            elif isinstance(item, (list, tuple)):
+                stack.append((item, ("list", len(item), None)))
+                stack.extend((v, None) for v in reversed(item))
+            elif isinstance(item, np.ndarray):
+                items = item.tolist()
+                items = items if isinstance(items, list) else [items]
+                stack.append((items, ("ndarray", len(items), None)))
+                stack.extend((v, None) for v in reversed(items))
+            else:
+                done.append(self.number(("leaf", item.item() if isinstance(item, np.generic) else item)))
+        return done[0]
+
+
+def _node_signature(value: Any) -> int:
+    """A comparison-safe, deterministic representation of JSON input (see
+    :class:`_Signatures`; compare only signatures from one instance)."""
+    return _Signatures()(value)
 
 
 def _add_node_definition(acc: Dict[str, Dict[str, Any]], nid: str,
-                         node: Dict[str, Any]) -> None:
+                         node: Dict[str, Any], signature: Optional[_Signatures] = None) -> None:
     """Register an event definition, permitting only exact repeated copies.
 
     Repeating an identical definition is useful for formats that inline a
@@ -498,9 +569,10 @@ def _add_node_definition(acc: Dict[str, Dict[str, Any]], nid: str,
     never silently replace the definition used by refs or result reporting.
     """
     previous = acc.get(nid)
+    signature = signature or _Signatures()
     if previous is None:
         acc[nid] = node
-    elif _node_signature(previous) != _node_signature(node):
+    elif previous is not node and signature(previous) != signature(node):
         raise ValueError(
             f"Conflicting duplicate id '{nid}' (event id): repeated definitions "
             "must be identical (or use {'ref': id} for sharing)")
@@ -518,6 +590,7 @@ def gather_nodes(node: Dict[str, Any], acc: Dict[str, Dict[str, Any]]) -> None:
             indices.append(f".children[{index}]")
         return "root" + "".join(reversed(indices))
 
+    signature = _Signatures()
     stack: List[Tuple[Any, Any]] = [(node, None)]
     while stack:
         current, position = stack.pop()
@@ -528,7 +601,7 @@ def gather_nodes(node: Dict[str, Any], acc: Dict[str, Dict[str, Any]]) -> None:
         if "id" in current:
             nid = str(current["id"])
             try:
-                _add_node_definition(acc, nid, current)
+                _add_node_definition(acc, nid, current, signature)
             except ValueError as error:
                 first = positions.get(nid)
                 raise ValueError(
@@ -819,13 +892,14 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
         def indexed(kind: str) -> Dict[str, Dict[str, Any]]:
             result: Dict[str, Dict[str, Any]] = {}
             positions = {}
+            signature = _Signatures()
             for index, definition in enumerate(tree[kind]):
                 label = definition["label"]
                 previous = result.get(label)
                 if previous is None:
                     result[label] = definition
                     positions[label] = index
-                elif _node_signature(previous) != _node_signature(definition):
+                elif signature(previous) != signature(definition):
                     raise ValueError(
                         f"Conflicting duplicate id '{label}' (event id) in {kind}: "
                         f"positions {kind}[{positions[label]}] and {kind}[{index}]; "
@@ -849,18 +923,35 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
 
         # Diagnose graph cycles before inferring a root: a closed cycle has
         # no unreferenced node, but the cycle is the actionable error.
-        def check_flat_cycles(nid: str, path: List[str]) -> None:
-            if nid in path:
-                cycle = path[path.index(nid):] + [nid]
-                raise ValueError(
-                    "Cycle detected in flat-format branches: " + " -> ".join(cycle))
-            if nid not in ft_nodes:
-                return
-            for child_id in ft_nodes[nid].get("branches", []):
-                check_flat_cycles(child_id, path + [nid])
+        # Depth first from each label in turn, as a recursive walk would; a
+        # node already walked to the end is skipped: no cycle is reachable
+        # from it, so the first cycle found, and its message, are the same.
+        acyclic: Set[str] = set()
+
+        def check_flat_cycles(start: str) -> None:
+            path: List[str] = []
+            on_path: Set[str] = set()
+            stack: List[Tuple[str, bool]] = [(start, False)]
+            while stack:
+                nid, leaving = stack.pop()
+                if leaving:
+                    on_path.discard(path.pop())
+                    acyclic.add(nid)
+                    continue
+                if nid in on_path:
+                    cycle = path[path.index(nid):] + [nid]
+                    raise ValueError(
+                        "Cycle detected in flat-format branches: " + " -> ".join(cycle))
+                if nid not in ft_nodes or nid in acyclic:
+                    continue
+                path.append(nid)
+                on_path.add(nid)
+                stack.append((nid, True))
+                stack.extend((child, False)
+                             for child in reversed(ft_nodes[nid].get("branches", [])))
 
         for label in ft_nodes:
-            check_flat_cycles(label, [])
+            check_flat_cycles(label)
 
         root_id = None
         if "analysis" in tree and "esd_nodes" in tree:
@@ -890,7 +981,7 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
         if root_id not in all_nodes:
             raise ValueError(f"Flat-format root '{root_id}' not found in definitions")
 
-        def build_recursive(nid: str, path: List[str]) -> Dict[str, Any]:
+        def build_recursive(nid: str, path: List[str]) -> Generator[Any, Any, Any]:
             if nid in path:
                 cycle = path[path.index(nid):] + [nid]
                 raise ValueError(
@@ -928,7 +1019,7 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
                 path.append(nid)
                 try:
                     for child_id in node_def.get("branches", []):
-                        child = build_recursive(child_id, path)
+                        child = yield build_recursive(child_id, path)
                         if child:
                             children.append(child)
                 finally:
@@ -936,7 +1027,7 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
                 new_node["children"] = children
             return new_node
 
-        normalized = build_recursive(root_id, [])
+        normalized = run_nested(build_recursive(root_id, []))
         for key in ("mission_time", "time_unit"):
             if key in tree:
                 normalized[key] = tree[key]
