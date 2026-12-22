@@ -14,9 +14,29 @@ import sys
 import threading
 
 try:
-    from dd.autoref import BDD, Function
+    import dd.autoref
+    import dd.bdd
+    from dd.autoref import Function
 except Exception as e:
     raise RuntimeError("dd package is required. Install with `pip install dd`.") from e
+
+
+class _Manager(dd.bdd.BDD):
+    def __del__(self) -> None:
+        # dd's __del__ frees every node one at a time (about 1.3 s for a
+        # million nodes), and when the garbage collector takes the manager
+        # before functions of the same reference cycle (after an exception,
+        # say), it raises an AssertionError that dumps every table. The
+        # memory is freed either way.
+        pass
+
+
+class BDD(dd.autoref.BDD):
+    """dd's BDD, whose manager skips dd's check at teardown."""
+
+    def __init__(self, levels: Optional[Dict[str, int]] = None) -> None:
+        super().__init__(levels)
+        self._bdd.__class__ = _Manager
 
 from .dynamic import DEFAULT_PAND_STEPS, PandResult, check_pand, is_pand, module_members, quantify_pand
 from .rbd import is_rbd, rbd_to_tree

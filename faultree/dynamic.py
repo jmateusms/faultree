@@ -593,7 +593,7 @@ def _module_pass(nodes: Dict[str, Dict[str, Any]], registry: Dict[str, Dict[str,
                  ) -> Dict[str, float]:
     """Values at the mission time (the grid's last point) of one module's PAND
     gates and inner nodes, from its events' CDFs on the grid."""
-    from dd.autoref import BDD
+    from .builder import BDD
     from .builder import node_to_bdd, wmc
     cdf = dict(cdf)
     gate_ids = [str(g["id"]) for g in gates]
@@ -682,7 +682,7 @@ def quantify_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
 
         def rise_of(low: np.ndarray, high: np.ndarray) -> List[List[Any]]:
             if not rising:
-                from dd.autoref import BDD
+                from .builder import BDD
                 rising["bdd"], rising["functions"] = BDD(), {}
                 rising["bdd"].declare(*_tree_order(outer, registry, set(ids)))
             lo = {e: low[k] for k, e in enumerate(ids)}
