@@ -67,6 +67,8 @@ def main(argv=None) -> None:
                 p.error(f"argument {option}: invalid int value: {value!r}")
             args.json_file = value
             setattr(args, flag, 6 if flag == "cut_sets" else 10)
+        if getattr(args, flag) < 0:
+            p.error(f"argument {option}: MAX_ORDER must be 0 or more, got {value}")
         if args.reliability:
             p.error(f"{option} lists sets of events of the fault tree, which need"
                     " no probabilities; it cannot be combined with --reliability")

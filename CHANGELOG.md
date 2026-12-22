@@ -138,6 +138,11 @@
   minimal cut sets (in the monotone check and the BDD) and when listing
   PAND gates, which every analysis does: on a tree with 3022 refs,
   `minimal_cut_sets()` took 29 s and now takes 0.26 s.
+- `minimal_cut_sets()` sized its counts by `max_order` even past the number
+  of events: `max_order=10**7` on a 3-event tree took 2 s and 430 MiB. The
+  order is now capped at the number of events (the result is the same,
+  `limits` still shows the value given). The CLI's `--cut-sets` and
+  `--path-sets` reject a negative MAX_ORDER as a usage error.
 - A tree whose top event has no `id` (or a null or blank one) raised a bare
   `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
   analyzed under the id `"None"`. Both are now a `ValueError` that names the
