@@ -711,8 +711,9 @@ def quantify_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
             inside_gate = _members_of(gate, registry)
             bent = bends[gid] + sum(v for g, v in bends.items() if g in inside_gate)
             details[gid] = {"Q": values[gid],
-                            "abs_error_estimate": max(abs(fine[gid] - coarse[gid]) / 3.0, bent,
-                                                      roundoff * abs(fine[gid])) + unresolved,
+                            "abs_error_estimate": float(max(
+                                abs(fine[gid] - coarse[gid]) / 3.0, bent,
+                                roundoff * abs(fine[gid])) + unresolved),
                             "steps": steps, "grid_points": int(fine_grid.size),
                             "mission_time": t}
     return PandResult(gates={str(g["id"]): values[str(g["id"])] for g in gates},

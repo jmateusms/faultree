@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from faultree import analyze, minimal_cut_sets
-from faultree.builder import compute_event_probabilities, build, normalize_tree
+from faultree.builder import compute_event_probabilities, build, normalize_tree, pand_probabilities
 from faultree.dynamic import lifetime_cdf, ordered_cdf
 
 T = 1000.0
@@ -115,6 +115,14 @@ def test_errors_inside_a_pand_name_the_first_input_first():
                       {"id": "B"}))
     with pytest.raises(ValueError, match="Event 'A'"):
         analyze(nested)
+
+
+@pytest.mark.parametrize("a, b", [(expo("A", 1e-12), expo("B", 1e-12)),
+                                  ({"id": "A", "failure_model": {"dist": "uniform", "a": 0, "b": 1e4}},
+                                   {"id": "B", "failure_model": {"dist": "uniform", "a": 0, "b": 1e4}})])
+def test_error_estimate_is_a_float_when_rounding_dominates(a, b):
+    details = pand_probabilities(top(pand("TOP", a, b))).details["TOP"]
+    assert type(details["abs_error_estimate"]) is float and type(details["Q"]) is float
 
 
 def test_pand_in_a_static_tree_is_one_event():
