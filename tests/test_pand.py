@@ -107,6 +107,16 @@ def test_ordered_cdf_of_one_input_is_its_cdf():
     assert np.allclose(ordered_cdf([f]), f)
 
 
+def test_errors_inside_a_pand_name_the_first_input_first():
+    plain = top(pand("TOP", {"id": "A", "prob": 0.1}, {"id": "B", "prob": 0.2}))
+    with pytest.raises(ValueError, match="Event 'A' under a PAND gate needs a failure_model"):
+        analyze(plain)
+    nested = top(pand("TOP", {"id": "G", "gate": "OR", "children": [{"id": "A"}, {"id": "C"}]},
+                      {"id": "B"}))
+    with pytest.raises(ValueError, match="Event 'A'"):
+        analyze(nested)
+
+
 def test_pand_in_a_static_tree_is_one_event():
     tree = top({"id": "TOP", "gate": "OR", "children": [
         pand("P", expo("A", 1e-3), expo("B", 2e-3)), {"id": "D", "prob": 0.01}]})

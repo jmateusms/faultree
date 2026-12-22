@@ -307,8 +307,9 @@ def check_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Non
         inputs = _children(gate)
         if len(inputs) < 2:
             raise ValueError(f"PAND gate '{gid}' needs at least two inputs")
-        # Everything inside: allowed gates, and events with a time model.
-        stack = list(inputs)
+        # Everything inside: allowed gates, and events with a time model,
+        # checked from the first input on so that errors name the first.
+        stack = list(reversed(inputs))
         checked: Set[int] = set()
         while stack:
             current = _resolve(stack.pop(), registry)
@@ -325,7 +326,7 @@ def check_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Non
                 raise ValueError(
                     f"Gate '{nid}' ({current.get('gate')}) cannot be inside PAND gate "
                     f"'{gid}': only {', '.join(MODULE_GATES)} keep a failure time defined")
-            stack.extend(_children(current))
+            stack.extend(reversed(_children(current)))
         # Independence: inputs disjoint, and no event shared with the rest.
         per_input = [_events_under(child, registry) for child in inputs]
         for i in range(len(per_input)):
