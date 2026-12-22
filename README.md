@@ -519,6 +519,10 @@ sets by increasing size, with its caps `max_candidates=10000` (sets tried)
 and `max_basic_events=32`; it gives the same list where it is complete. The
 BDD method ignores those two caps.
 
+The BDD method is the default in the library, in `--cut-sets` and in the GUI.
+On the largest trees it costs about 3 s more per analysis than the enumeration
+(819k-node BDD: 3.4 s at order 6); the lists are exact.
+
 ## Citing
 
 If you use faultree in academic work, please cite it: GitHub's **Cite this repository** button (from [CITATION.cff](https://github.com/jmateusms/faultree/blob/main/CITATION.cff)) gives APA and BibTeX. Releases are archived on Zenodo: [doi:10.5281/zenodo.23244049](https://doi.org/10.5281/zenodo.23244049) cites the software across versions, and each release has its own DOI on that page.
