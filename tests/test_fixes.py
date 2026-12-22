@@ -558,3 +558,28 @@ class TestGateNames(unittest.TestCase):
             with self.subTest(gate=gate), self.assertRaisesRegex(
                     ValueError, f"Unsupported gate: {gate} .*{hint}"):
                 analyze(tree)
+
+
+class TestBddTeardown(unittest.TestCase):
+    def test_a_manager_collected_with_its_functions_is_quiet(self):
+        import gc
+        import sys
+        from faultree.builder import compile_tree
+        tree = {"id": "T", "gate": "OR", "children": [
+            {"id": "A", "prob": 0.1},
+            {"id": "G", "gate": "AND", "children": [{"id": "B", "prob": 0.2}, {"id": "C", "prob": 0.3}]}]}
+        raised = []
+        hook, sys.unraisablehook = sys.unraisablehook, raised.append
+        try:
+            for order in range(4):
+                compiled = compile_tree(tree)
+                # One reference cycle that holds the manager and its functions,
+                # as an exception's traceback does: the collector may finalize
+                # the manager first, which made dd assert and dump its tables.
+                cycle = [compiled.top, compiled, compiled.bdd][::1 if order % 2 else -1]
+                cycle.append(cycle)
+                del compiled, cycle
+                gc.collect()
+        finally:
+            sys.unraisablehook = hook
+        self.assertEqual([repr(r.exc_value) for r in raised], [])
