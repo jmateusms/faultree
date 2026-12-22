@@ -229,27 +229,35 @@ def pand_gates(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Lis
     order: List[Dict[str, Any]] = []
     seen: Set[str] = set()
 
-    def visit(node: Dict[str, Any], path: List[str]) -> None:
+    path: List[str] = []
+    on_path: Set[str] = set()
+    stack: List[Tuple[Dict[str, Any], bool, Optional[str]]] = [(tree, False, None)]
+    while stack:
+        node, leaving, nid = stack.pop()
+        if leaving:
+            if nid is not None:
+                on_path.discard(path.pop())
+            if is_pand(node) and str(node.get("id")) not in seen:
+                seen.add(str(node.get("id")))
+                order.append(node)
+            continue
         current = _resolve(node, registry)
         if current is None:
-            return
+            continue
+        nid = None
         if "id" in current:
             nid = str(current["id"])
             # The main traversal treats a PAND as one event and does not look
             # inside it, so a cycle through a PAND is reported here.
-            if nid in path:
+            if nid in on_path:
                 cycle = path[path.index(nid):] + [nid]
                 raise ValueError(
                     "Cycle detected in tree (id revisited on the same path; a ref"
                     " cycle or a duplicate id): " + " -> ".join(cycle))
-            path = path + [nid]
-        for child in _children(current):
-            visit(child, path)
-        if is_pand(current) and str(current.get("id")) not in seen:
-            seen.add(str(current.get("id")))
-            order.append(current)
-
-    visit(tree, [])
+            path.append(nid)
+            on_path.add(nid)
+        stack.append((current, True, nid))
+        stack.extend((child, False, None) for child in reversed(_children(current)))
     return order
 
 

@@ -1,7 +1,7 @@
 """Minimal cut sets of monotone fault trees (not XOR implicants), from the
 BDD or by bounded enumeration, and their minimal path sets."""
 from itertools import combinations
-from typing import Any, Dict, FrozenSet, List, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from .builder import (_children_of, _gate_semantics, _is_leaf, _leaf_id, _walk, build_manager,
                       compile_tree, normalize_tree, gather_nodes, collect_basic_events,
@@ -455,28 +455,8 @@ def minimal_path_sets(tree: Dict[str, Any], *, max_order: int = 10,
 
     active: Set[int] = set()
 
-    def paths(node: Dict[str, Any]) -> List[FrozenSet[str]]:
-        if "ref" in node:
-            target = registry.get(str(node["ref"]))
-            if target is None:
-                raise ValueError(f"Unknown ref '{node['ref']}'")
-            return paths(target)
-        if _is_leaf(node) or is_pand(node):
-            if node.get("event_type") == "house":
-                return [] if node["state"] else [frozenset()]
-            return [frozenset([_leaf_id(node)])]
-        key = node.get("id")
-        if key is not None and str(key) in memo:
-            return memo[str(key)]
-        if id(node) in active:
-            raise ValueError(f"Cycle detected in tree at '{key}'")
-        active.add(id(node))
-        children = _children_of(node)
-        if not children:
-            raise ValueError(f"Gate '{node.get('gate')}' node '{key}' has no children")
-        kind, k = _gate_semantics(node, len(children), False)
-        families = [paths(child) for child in children]
-        active.discard(id(node))
+    def combine(node: Dict[str, Any], kind: str, k: Optional[int],
+                families: List[List[FrozenSet[str]]]) -> List[FrozenSet[str]]:
         if kind == "OR":
             out = [frozenset()]
             for family in families:
@@ -484,14 +464,53 @@ def minimal_path_sets(tree: Dict[str, Any], *, max_order: int = 10,
         elif kind == "AND":
             out = minimal(s for family in families for s in family)
         elif kind == "AT_LEAST_K":
-            needed = len(children) - k + 1
-            out = [] if needed > len(children) else at_least(needed, families)
+            needed = len(families) - k + 1
+            out = [] if needed > len(families) else at_least(needed, families)
         else:
             raise ValueError("minimal path sets require monotone AND/OR/K-of-N "
                              "semantics; XOR/signed implicants are not supported")
-        if key is not None:
-            memo[str(key)] = out
+        if node.get("id") is not None:
+            memo[str(node["id"])] = out
         return out
+
+    def paths(root: Dict[str, Any]) -> List[FrozenSet[str]]:
+        values: List[List[FrozenSet[str]]] = []
+        # (node, None) enters a node; (gate, (kind, k)) combines the
+        # families of its inputs once they are all on ``values``.
+        stack: List[Tuple[Dict[str, Any], Any]] = [(root, None)]
+        while stack:
+            node, gate = stack.pop()
+            if gate is not None:
+                n = len(_children_of(node))
+                families = values[len(values) - n:]
+                del values[len(values) - n:]
+                active.discard(id(node))
+                values.append(combine(node, *gate, families))
+                continue
+            if "ref" in node:
+                target = registry.get(str(node["ref"]))
+                if target is None:
+                    raise ValueError(f"Unknown ref '{node['ref']}'")
+                node = target
+            if _is_leaf(node) or is_pand(node):
+                if node.get("event_type") == "house":
+                    values.append([] if node["state"] else [frozenset()])
+                else:
+                    values.append([frozenset([_leaf_id(node)])])
+                continue
+            key = node.get("id")
+            if key is not None and str(key) in memo:
+                values.append(memo[str(key)])
+                continue
+            if id(node) in active:
+                raise ValueError(f"Cycle detected in tree at '{key}'")
+            active.add(id(node))
+            children = _children_of(node)
+            if not children:
+                raise ValueError(f"Gate '{node.get('gate')}' node '{key}' has no children")
+            stack.append((node, _gate_semantics(node, len(children), False)))
+            stack.extend((child, None) for child in reversed(children))
+        return values[0]
 
     family = paths(normalized)
     found = sorted((s for s in family if len(s) <= state["limit"]),

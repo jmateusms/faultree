@@ -172,21 +172,23 @@ def _leaf_id(node: Dict[str, Any]) -> str:
 def collect_basic_events(node: Dict[str, Any], vars_out: List[str]) -> None:
     # ref nodes are skipped: every ref target must also appear literally
     # somewhere in the tree, so its id is collected on that occurrence.
-    if not isinstance(node, dict):
-        raise ValueError(f"Tree node must be a JSON object, got: {node!r}")
-    if "ref" in node:
-        return
-    if _is_leaf(node):
-        if not _is_house(node):
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            raise ValueError(f"Tree node must be a JSON object, got: {node!r}")
+        if "ref" in node:
+            continue
+        if _is_leaf(node):
+            if not _is_house(node):
+                vars_out.append(_leaf_id(node))
+            continue
+        if is_pand(node):
+            # A PAND gate is quantified as an independent module (faultree.dynamic)
+            # and enters the BDD as one variable named by its id.
             vars_out.append(_leaf_id(node))
-        return
-    if is_pand(node):
-        # A PAND gate is quantified as an independent module (faultree.dynamic)
-        # and enters the BDD as one variable named by its id.
-        vars_out.append(_leaf_id(node))
-        return
-    for ch in _children_of(node):
-        collect_basic_events(ch, vars_out)
+            continue
+        stack.extend(reversed(_children_of(node)))
 
 
 def build_manager(tree: Dict[str, Any], ordering: Optional[List[str]] = None) -> BDD:
@@ -293,47 +295,70 @@ def _walk(node: Dict[str, Any],
           success_mode: bool,
           leaf: Callable[[Dict[str, Any]], Any],
           combine: Callable[[str, Optional[int], List[Any]], Any],
-          path: Optional[List[str]] = None) -> Any:
+          memo: Optional[Dict[str, Any]] = None) -> Any:
     """Shared traversal for all tree renderings (BDD / expression / symbolic).
 
     Resolves ref nodes through the registry and detects reference cycles by
-    tracking the ids currently on the recursion path (re-visits off the path
-    are legitimate DAG sharing, not cycles)."""
-    if path is None:
-        path = []
-    if "ref" in node:
-        if not registry:
-            raise ValueError(f"Reference node '{node['ref']}' encountered without a node registry")
-        target = registry.get(str(node["ref"]))
-        if target is None:
-            raise ValueError(f"Unknown ref: {node['ref']}")
-        return _walk(target, registry, success_mode, leaf, combine, path)
-    nid = str(node["id"]) if "id" in node else None
-    if nid is not None and nid in path:
-        cycle = path[path.index(nid):] + [nid]
-        raise ValueError(
-            "Cycle detected in tree (id revisited on the same path; a ref"
-            " cycle or a duplicate id): " + " -> ".join(cycle))
-    if nid is not None:
-        path.append(nid)
-    try:
+    tracking the ids currently on the path from the top (re-visits off the
+    path are legitimate DAG sharing, not cycles). An explicit stack, so the
+    depth of the tree is not bounded by the recursion limit; children are
+    walked left to right, as a recursive walk would. ``memo`` keeps the
+    value of every node with an id, for later walks over the same tree: a
+    node already in it is not walked again (its subtree had no cycle, or
+    its walk would have raised)."""
+    path: List[str] = []
+    on_path = set()
+    values: List[Any] = []
+    # (node, None) enters a node; (gate, (id, number of inputs)) combines
+    # the values of its inputs once they are all on ``values``.
+    stack: List[Tuple[Dict[str, Any], Any]] = [(node, None)]
+    while stack:
+        node, gate = stack.pop()
+        if gate is not None:
+            nid, n = gate
+            parts = values[len(values) - n:]
+            del values[len(values) - n:]
+            kind, k = _gate_semantics(node, n, success_mode)
+            values.append(combine(kind, k, parts))
+            if nid is not None:
+                on_path.discard(path.pop())
+                if memo is not None:
+                    memo[nid] = values[-1]
+            continue
+        if "ref" in node:
+            if not registry:
+                raise ValueError(f"Reference node '{node['ref']}' encountered without a node registry")
+            target = registry.get(str(node["ref"]))
+            if target is None:
+                raise ValueError(f"Unknown ref: {node['ref']}")
+            node = target
+        nid = str(node["id"]) if "id" in node else None
+        if memo is not None and nid in memo:
+            values.append(memo[nid])
+            continue
+        if nid is not None and nid in on_path:
+            cycle = path[path.index(nid):] + [nid]
+            raise ValueError(
+                "Cycle detected in tree (id revisited on the same path; a ref"
+                " cycle or a duplicate id): " + " -> ".join(cycle))
         if _is_leaf(node) or is_pand(node):
             _leaf_id(node)
-            return leaf(node)
+            values.append(leaf(node))
+            continue
         children = _children_of(node)
         if not children:
             raise ValueError(
                 f"Gate '{node.get('gate')}' node '{nid}' has no children")
-        parts = [_walk(ch, registry, success_mode, leaf, combine, path)
-                 for ch in children]
-        kind, k = _gate_semantics(node, len(parts), success_mode)
-        return combine(kind, k, parts)
-    finally:
         if nid is not None:
-            path.pop()
+            path.append(nid)
+            on_path.add(nid)
+        stack.append((node, (nid, len(children))))
+        stack.extend((child, None) for child in reversed(children))
+    return values[0]
 
 
-def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, success_mode: bool = False) -> Function:
+def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, success_mode: bool = False,
+                memo: Optional[Dict[str, Function]] = None) -> Function:
     def leaf(n: Dict[str, Any]) -> Function:
         if _is_house(n):
             return bdd.true if _house_value(n, success_mode) else bdd.false
@@ -359,7 +384,7 @@ def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dic
         raise ValueError(f"Unsupported gate kind: {kind}")
 
     with recursion_room(len(bdd.vars)):
-        return _walk(node, registry, success_mode, leaf, combine)
+        return _walk(node, registry, success_mode, leaf, combine, memo)
 
 
 def node_to_expr(node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, use_names: bool = False, success_mode: bool = False) -> str:
@@ -457,24 +482,38 @@ def _add_node_definition(acc: Dict[str, Dict[str, Any]], nid: str,
 
 
 def gather_nodes(node: Dict[str, Any], acc: Dict[str, Dict[str, Any]]) -> None:
-    positions: Dict[str, str] = {}
+    # Positions are linked (parent position, child index) pairs, spelled out
+    # only for an error message: as strings they grow with the depth.
+    positions: Dict[str, Any] = {}
 
-    def visit(current: Dict[str, Any], path: str) -> None:
+    def spell(position: Any) -> str:
+        indices = []
+        while position is not None:
+            position, index = position
+            indices.append(f".children[{index}]")
+        return "root" + "".join(reversed(indices))
+
+    stack: List[Tuple[Any, Any]] = [(node, None)]
+    while stack:
+        current, position = stack.pop()
         if not isinstance(current, dict):
-            raise ValueError(f"Tree node at {path} must be a JSON object")
+            raise ValueError(f"Tree node at {spell(position)} must be a JSON object")
         if "ref" in current:
-            return
+            continue
         if "id" in current:
             nid = str(current["id"])
             try:
                 _add_node_definition(acc, nid, current)
             except ValueError as error:
-                raise ValueError(f"{error}; positions: {positions.get(nid, 'existing registry')} and {path}") from error
-            positions.setdefault(nid, path)
-        for index, child in enumerate(_children_of(current)):
-            visit(child, f"{path}.children[{index}]")
-
-    visit(node, "root")
+                first = positions.get(nid)
+                raise ValueError(
+                    f"{error}; positions: "
+                    f"{'existing registry' if first is None else spell(first)}"
+                    f" and {spell(position)}") from error
+            positions.setdefault(nid, position)
+        children = _children_of(current)
+        stack.extend((children[index], (position, index))
+                     for index in range(len(children) - 1, -1, -1))
 
 
 def _check_special_events(tree: Dict[str, Any]) -> None:
@@ -493,7 +532,7 @@ def _check_special_events(tree: Dict[str, Any]) -> None:
     # itself when it has none).
     owners: Dict[str, Any] = {}
 
-    def visit(node: Dict[str, Any], parent: Optional[Dict[str, Any]]) -> None:
+    def enter(node: Dict[str, Any], parent: Optional[Dict[str, Any]]) -> None:
         if "ref" in node:
             target = registry.get(str(node["ref"]))
             if target is not None and target.get("event_type") == "conditioning":
@@ -522,18 +561,28 @@ def _check_special_events(tree: Dict[str, Any]) -> None:
                 raise ValueError(
                     f"Conditioning event '{nid}' appears more than once, under "
                     "different INHIBIT gates: it belongs to one INHIBIT gate")
-        children = _children_of(node)
-        for child in children:
-            visit(child, node)
+
+    def leave(node: Dict[str, Any]) -> None:
         if node.get("gate") == "INHIBIT":
+            children = _children_of(node)
             conditions = [c for c in children
                           if "ref" not in c and c.get("event_type") == "conditioning"]
             if len(children) != 2 or len(conditions) != 1:
                 raise ValueError(
-                    f"INHIBIT gate '{nid}' needs exactly two inputs: the input "
+                    f"INHIBIT gate '{node.get('id')}' needs exactly two inputs: the input "
                     "event and one conditioning event (event_type 'conditioning')")
 
-    visit(tree, None)
+    stack: List[Tuple[Dict[str, Any], Optional[Dict[str, Any]], bool]] = [(tree, None, False)]
+    while stack:
+        node, parent, done = stack.pop()
+        if done:
+            leave(node)
+            continue
+        enter(node, parent)
+        if "ref" in node:
+            continue
+        stack.append((node, parent, True))
+        stack.extend((child, node, False) for child in reversed(_children_of(node)))
 
 
 def var_probs_from_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -993,6 +1042,35 @@ def _prepared_probabilities(tree: Dict[str, Any], probs_by_id: Union[Dict[str, A
     return base_probs
 
 
+def copy_tree(value: Any) -> Any:
+    """``copy.deepcopy`` of a tree without recursion (shared objects stay
+    shared): deepcopy recurses three frames per level of nesting."""
+    memo: Dict[int, Any] = {}
+
+    def make(item: Any) -> Tuple[Any, bool]:
+        if not isinstance(item, (dict, list)):
+            return deepcopy(item, memo), False
+        if id(item) in memo:
+            return memo[id(item)], False
+        made = memo[id(item)] = type(item)()
+        return made, True
+
+    top, fresh = make(value)
+    stack = [(value, top)] if fresh else []
+    while stack:
+        source, target = stack.pop()
+        pairs = source.items() if isinstance(source, dict) else enumerate(source)
+        for key, item in pairs:
+            made, fresh = make(item)
+            if isinstance(target, dict):
+                target[key] = made
+            else:
+                target.append(made)
+            if fresh:
+                stack.append((item, made))
+    return top
+
+
 def _faultree_version() -> str:
     try:
         return version("faultree")
@@ -1009,13 +1087,14 @@ def compile_tree(tree: Dict[str, Any], ordering: Optional[List[str]] = None,
     ``ordering`` remains entirely caller-selected. This function deliberately
     does not apply a heuristic or mutate the declared model order.
     """
-    normalized = deepcopy(normalize_tree(tree))
+    normalized = copy_tree(normalize_tree(tree))
     bdd = build_manager(normalized, ordering)
     nodes: Dict[str, Dict[str, Any]] = {}
     gather_nodes(normalized, nodes)
     inside = module_members(normalized, nodes)
+    built: Dict[str, Function] = {}
     event_functions = {
-        nid: node_to_bdd(bdd, node, nodes, success_mode=success_mode)
+        nid: node_to_bdd(bdd, node, nodes, success_mode=success_mode, memo=built)
         for nid, node in nodes.items() if nid not in inside
     }
     top_id = str(normalized["id"])
@@ -1418,18 +1497,11 @@ def compute_event_probabilities(bdd: BDD, tree: Dict[str, Any], probs_by_id: Uni
     gather_nodes(tree, nodes)
     prob_out: Dict[str, Any] = {}
     bdd_cache: Dict[str, Function] = {}
-    def build_cached(n: Dict[str, Any]) -> Function:
-        nid = str(n["id"])
-        if nid in bdd_cache:
-            return bdd_cache[nid]
-        f = node_to_bdd(bdd, n, nodes, success_mode=success_mode)
-        bdd_cache[nid] = f
-        return f
     for nid, n in nodes.items():
         if nid in pand.inside:
             prob_out[nid] = _as_input(pand.inside[nid], success_mode)
             continue
-        f = build_cached(n)
+        f = node_to_bdd(bdd, n, nodes, success_mode=success_mode, memo=bdd_cache)
         prob_out[nid] = wmc(bdd, f, base_probs, allow_missing=allow_missing)
     return prob_out
 
