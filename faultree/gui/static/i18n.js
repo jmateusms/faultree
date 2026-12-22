@@ -286,7 +286,6 @@ const D = {
   "cuts.reason.max_sets": ["limit on the number of sets reached", "limite de número de cortes atingido"],
   "cuts.reason.null": ["—", "—"],
   "cuts.xor": ["Minimal cut sets need monotone logic (AND, OR, k-of-n); this tree has an XOR gate, whose implicants are not cut sets. The exact probabilities and importance measures are still valid.", "Cortes mínimos exigem lógica monótona (AND, OR, k de n); esta árvore tem uma porta XOR, cujos implicantes não são cortes. As probabilidades exatas e as medidas de importância continuam válidas."],
-  "cuts.tooMany": ["The tree has more than {n} basic events, the limit of the bounded cut-set enumeration; the exact probabilities and importance measures do not depend on it.", "A árvore tem mais de {n} eventos básicos, o limite da enumeração limitada de cortes; as probabilidades exatas e as medidas de importância não dependem dela."],
   "cuts.error": ["Minimal cut sets are not available: {msg}", "Cortes mínimos indisponíveis: {msg}"],
   "cuts.count": ["Cut sets", "Cortes"],
   "cuts.byOrder": ["order {o}: {n}", "ordem {o}: {n}"],
