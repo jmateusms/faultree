@@ -120,6 +120,9 @@
 - `pand_probabilities()` gave `abs_error_estimate` as a NumPy float64
   instead of a float when the rounding term was the largest (inputs whose
   sums the grid integrates exactly, or very rare ones).
+- An unknown gate name gave only `Unsupported gate: or`. The error now
+  says that gate names are upper case and suggests `OR` (likewise for
+  `k_of_n`, `pand`...), or lists the gates.
 - A tree whose top event has no `id` (or a null or blank one) raised a bare
   `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
   analyzed under the id `"None"`. Both are now a `ValueError` that names the
