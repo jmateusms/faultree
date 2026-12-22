@@ -418,9 +418,10 @@ curl -X POST http://localhost:8000/analyze \
   on a 150-event tree with a 13k-node BDD, analyze() takes 0.31 s, against
   9.1 s with one restriction and model count per event (one machine, best
   of three).
-- **Minimal cut sets** (`minimal_cut_sets()`, `--cut-sets`): bounded
-  enumeration for monotone AND/OR/K-of-N trees, with an explicit
-  completeness flag.
+- **Minimal cut sets** (`minimal_cut_sets()`, `--cut-sets`): computed from
+  the BDD (Rauzy's minimal solutions) for monotone AND/OR/K-of-N trees of
+  any size, exact up to a maximum order, with an explicit completeness
+  flag.
 - **Dual tree mode**: reliability/success probability from the same tree.
 - **Reliability block diagrams**: series, parallel, k-out-of-n:G groups,
   switches, repeated blocks and fault-tree blocks, analyzed as their fault
@@ -483,15 +484,31 @@ validation, server behavior).
 - The engine (and the underlying `dd` library) is recursive: extremely deep
   trees/BDDs (~1000 levels) can hit Python's recursion limit.
 
-### Bounded monotone minimal cuts
+### Minimal cut sets
 
-`minimal_cut_sets(tree, max_order=6, max_candidates=10000, max_sets=1000,
-max_basic_events=32)` returns positive minimal cuts for AND/OR/K_OF_N/INHIBIT
-models (house events are constants and never appear in a cut; a PAND gate
-appears as one event).
-Always inspect `complete`, `truncated` and `reason`; an incomplete list is not
-an exhaustive reliability result. XOR needs signed implicants and is rejected.
-Limits apply to enumeration, not a hard wall-clock or BDD-memory budget.
+`minimal_cut_sets(tree, max_order=6, max_sets=1000)` returns the minimal cut
+sets of AND/OR/K_OF_N/INHIBIT models (house events are constants and never
+appear in a cut; a PAND gate appears as one event), shortest first, then
+ordered by their sorted event ids. They are the minimal solutions of the
+BDD, computed as a zero-suppressed BDD with Rauzy's algorithm (A. Rauzy,
+"New algorithms for fault trees analysis", *Reliability Engineering &
+System Safety* 40, 1993); sets longer than `max_order` are dropped as they are built, which is
+exact, so the list holds every minimal cut set up to that order, whatever
+the number of events. `count_by_order` gives how many there are of each
+order. When there are more than `max_sets` of them, the first `max_sets`
+are listed. Always inspect `complete`, `truncated`, `reason` and
+`complete_to_order`; an incomplete list is not an exhaustive reliability
+result. There is no probability cut-off: the exact Q comes from the BDD, not
+from the cut sets.
+
+XOR makes a tree non-monotone: its failure combinations are prime implicants
+with events that must *not* occur, not cut sets, and the function rejects
+it rather than return sets that are not minimal cut sets.
+
+`method="enumeration"` keeps the earlier bounded enumeration of candidate
+sets by increasing size, with its caps `max_candidates=10000` (sets tried)
+and `max_basic_events=32`; it gives the same list where it is complete. The
+BDD method ignores those two caps.
 
 ## Citing
 
