@@ -317,3 +317,19 @@ def test_shared_gates_are_combined_once(method, monkeypatch):
     assert result["complete"]
     # Two walks (the monotone check, then the BDD), each gate once in each.
     assert len(calls) == 2 * (len(gates) + 1)
+
+
+def test_max_order_beyond_the_events_changes_nothing(monkeypatch):
+    sizes = []
+    family = cutsets._Family
+    monkeypatch.setattr(cutsets, "_Family", lambda order: sizes.append(order) or family(order))
+    for index, tree, rng in random_cases(20, 300):
+        n = len(event_ids(tree))
+        for kwargs in ({}, {"max_sets": 1}):
+            exact = minimal_cut_sets(copy.deepcopy(tree), max_order=n, **kwargs)
+            huge = minimal_cut_sets(copy.deepcopy(tree), max_order=10 ** 5, **kwargs)
+            assert huge["limits"]["max_order"] == 10 ** 5
+            exact.pop("limits"), huge.pop("limits")
+            assert huge == exact, (index, tree)
+    # The counts per order are sized by the events, not by max_order.
+    assert max(sizes) <= 14
