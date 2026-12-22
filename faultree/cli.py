@@ -23,7 +23,7 @@ def main(argv=None) -> None:
     p.add_argument("--ordering", nargs='*', default=None, help="Optional variable ordering (basic event ids)")
     p.add_argument("--probs", type=str, default=None, help="JSON mapping of basic event id -> probability, or path to CSV/Excel file")
     p.add_argument("--use-names", action="store_true", help="Use event names instead of IDs in expression output")
-    p.add_argument("--reliability", action="store_true", help="Calculate Reliability (Success Probability) from a Fault Tree (Dual Tree Mode)")
+    p.add_argument("--reliability", action="store_true", help="Calculate the reliability (success probability) from a fault tree (dual tree mode)")
     p.add_argument("--shuffle", action="store_true", help="Apply one shared shuffle to aligned sample vectors")
     p.add_argument("--seed", type=int, default=0, help="Random seed for sample shuffling or explicit resampling (default: 0)")
     p.add_argument("--resample-independent", action="store_true", help="Explicitly bootstrap unequal sample vectors as independent marginals (destroys joint alignment)")
