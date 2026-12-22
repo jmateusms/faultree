@@ -1,5 +1,5 @@
 :root {
-  --ink: #2B2B2B; --accent: #1A4E80; --wine: #6D2E46; --green: #2C5F2D; --amber: #E8B923;
+  --ink: #2B2B2B; --accent: #1A4E80; --accent-hover: #15406A; --wine: #6D2E46; --green: #2C5F2D; --amber: #E8B923;
   --muted: #686864; --rule: #D8D4CC; --paper: #FBFAF7; --accent-light: #E4E9EB; --card: #FFFFFF;
   --s1: #2F6DB5; --s3: #B0456E;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -55,6 +55,17 @@ input[type=text], input[type=number] { font-family: var(--mono); font-size: 13px
 .seg button.on { background: var(--accent); color: #fff; }
 .seg button:disabled { color: var(--muted); cursor: default; }
 .iconbtn { border: 1px solid var(--rule); background: var(--card); border-radius: 6px; width: 28px; height: 26px; cursor: pointer; font-weight: 700; color: var(--accent); }
+.btn, .iconbtn, .zoom button, .seg button, .tabs button[role=tab] { transition-property: background-color, border-color, color, scale; transition-duration: 150ms; transition-timing-function: ease-out; }
+.btn:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.ghost:not(:disabled):hover { background: var(--accent-light); border-color: var(--accent); }
+.btn.danger:not(:disabled):hover { background: #6D2E460D; border-color: var(--wine); }
+.seg button:not(.on):not(:disabled):hover, .iconbtn:hover, .zoom button:hover { background: var(--accent-light); }
+.tabs button[role=tab]:not(.on):hover { color: var(--ink); }
+.btn:not(:disabled):active, .iconbtn:active, .zoom button:active { scale: 0.96; }
+/* the segment's overflow: hidden would clip an outline drawn outside it */
+.seg button:focus-visible { outline-offset: -3px; }
+.seg button.on:focus-visible { outline-color: #fff; }
+@media (prefers-reduced-motion: reduce) { .btn:active, .iconbtn:active, .zoom button:active { scale: none; } }
 
 /* ------------------------------------------------------------- layout --- */
 .layout { display: flex; height: calc(100vh - 54px); }
