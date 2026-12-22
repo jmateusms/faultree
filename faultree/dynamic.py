@@ -27,7 +27,7 @@ The PAND then enters the main BDD as one variable with that probability, which
 is exact because the module is independent of everything else.
 """
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Generator, List, Optional, Set, Tuple
 import math
 
 import numpy as np
@@ -375,10 +375,15 @@ def _crossing_bound(rises: List[List[Any]]) -> float:
 
 
 def _contains_pand(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> bool:
-    current = _resolve(node, registry)
-    if current is None:
-        return False
-    return is_pand(current) or any(_contains_pand(c, registry) for c in _children(current))
+    stack = [node]
+    while stack:
+        current = _resolve(stack.pop(), registry)
+        if current is None:
+            continue
+        if is_pand(current):
+            return True
+        stack.extend(_children(current))
+    return False
 
 
 def _input_rise(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
@@ -391,14 +396,16 @@ def _input_rise(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
     :func:`_rise_events` together."""
     from .builder import _is_house, _is_leaf, node_to_bdd, wmc
     current = _resolve(node, registry)
+    # A PAND gate rises at most as its last input: follow them down.
+    while current is not None and is_pand(current) and _children(current):
+        current = _resolve(_children(current)[-1], registry)
     if current is None or (_is_leaf(current) and _is_house(current)):
         return 0.0
     if _is_leaf(current):
         eid = str(current["id"])
         return high[eid] - low[eid]
-    if is_pand(current):
-        children = _children(current)
-        return _input_rise(children[-1], registry, low, high, bdd, functions) if children else 0.0
+    if is_pand(current):  # one without inputs
+        return 0.0
     if _contains_pand(current, registry):
         return sum((high[e] - low[e] for e in _rise_events(current, registry)), 0.0)
     if id(current) not in functions:
@@ -435,21 +442,28 @@ def _rise_events(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
     """Events whose failure can raise the CDF of ``node``: every event of a
     static subtree, and for a PAND gate only those of its last input (the gate
     fails when its last input does)."""
-    from .builder import _is_house, _is_leaf
+    from .builder import _is_house, _is_leaf, run_nested
     memo = {} if memo is None else memo
-    current = _resolve(node, registry)
-    if current is None:
-        return set()
-    key = id(current)
-    if key not in memo:
-        if _is_leaf(current):
-            memo[key] = set() if _is_house(current) else {str(current.get("id"))}
-        elif is_pand(current):
-            children = _children(current)
-            memo[key] = _rise_events(children[-1], registry, memo) if children else set()
-        else:
-            memo[key] = set().union(*(_rise_events(c, registry, memo) for c in _children(current)))
-    return memo[key]
+
+    def walk(node: Dict[str, Any]) -> Generator:  # run by run_nested
+        current = _resolve(node, registry)
+        if current is None:
+            return set()
+        key = id(current)
+        if key not in memo:
+            if _is_leaf(current):
+                memo[key] = set() if _is_house(current) else {str(current.get("id"))}
+            elif is_pand(current):
+                children = _children(current)
+                memo[key] = (yield walk(children[-1])) if children else set()
+            else:
+                parts = []
+                for child in _children(current):
+                    parts.append((yield walk(child)))
+                memo[key] = set().union(*parts)
+        return memo[key]
+
+    return run_nested(walk(node))
 
 
 def _quadrature_grid(events: Dict[str, Dict[str, Any]], rise_of: Any,
@@ -599,10 +613,11 @@ def _module_pass(nodes: Dict[str, Dict[str, Any]], registry: Dict[str, Dict[str,
     gate_ids = [str(g["id"]) for g in gates]
     bdd = BDD()
     bdd.declare(*_tree_order(gates[-1], registry, set(cdf) | set(gate_ids)))  # the outermost gate
+    built: Dict[str, Any] = {}
     for gate in gates:  # innermost first, so nested PAND CDFs exist when needed
         inputs = []
         for child in _children(gate):
-            inputs.append(_wmc_on_grid(bdd, node_to_bdd(bdd, child, registry), cdf, grid.size))
+            inputs.append(_wmc_on_grid(bdd, node_to_bdd(bdd, child, registry, memo=built), cdf, grid.size))
         if bends is None:
             cdf[str(gate["id"])] = ordered_cdf(inputs)
             continue
@@ -641,7 +656,7 @@ def _module_pass(nodes: Dict[str, Dict[str, Any]], registry: Dict[str, Dict[str,
     for nid in members:
         if nid not in out:
             out[nid] = at_t[nid] if nid in at_t else float(
-                wmc(bdd, node_to_bdd(bdd, nodes[nid], registry), at_t))
+                wmc(bdd, node_to_bdd(bdd, nodes[nid], registry, memo=built), at_t))
     return out
 
 
