@@ -546,3 +546,15 @@ class TestTopEventId(unittest.TestCase):
             os.unlink(fh.name)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("top event needs an 'id'", run.stderr)
+
+
+
+class TestGateNames(unittest.TestCase):
+    def test_unknown_gate_names_get_a_hint(self):
+        from faultree.builder import analyze
+        for gate, hint in [("or", "did you mean 'OR'"), ("k_of_n", "did you mean 'K_OF_N'"),
+                           ("Pand", "did you mean 'PAND'"), ("NAND", "the gates are AND, OR")]:
+            tree = {"id": "T", "gate": gate, "k": 1, "children": [{"id": "A", "prob": 0.1}]}
+            with self.subTest(gate=gate), self.assertRaisesRegex(
+                    ValueError, f"Unsupported gate: {gate} .*{hint}"):
+                analyze(tree)
