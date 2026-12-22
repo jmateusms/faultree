@@ -333,3 +333,46 @@ def test_max_order_beyond_the_events_changes_nothing(monkeypatch):
             assert huge == exact, (index, tree)
     # The counts per order are sized by the events, not by max_order.
     assert max(sizes) <= 14
+
+
+# ------------------------------------------------------- the default method --
+def _kn_big():
+    with open(os.path.join(EXAMPLES, "kn_big.json")) as fh:
+        return json.load(fh)
+
+
+def test_the_bdd_method_is_the_default_of_the_library():
+    import inspect
+    assert inspect.signature(minimal_cut_sets).parameters["method"].default == "bdd"
+    default = minimal_cut_sets(_kn_big())
+    assert default["method"] == "bdd" and default["candidates_checked"] is None
+    assert default["cut_sets"] == minimal_cut_sets(_kn_big(), method="bdd")["cut_sets"]
+    assert len(default["cut_sets"]) == 169 and default["complete"]
+
+
+def test_the_enumeration_is_still_selectable_and_keeps_its_output():
+    old = minimal_cut_sets(_kn_big(), method="enumeration")
+    assert old["method"] == "enumeration" and old["candidates_checked"] == 10_000
+    assert old["reason"] == "max_candidates" and not old["complete"]
+    assert len(old["cut_sets"]) == 69
+
+
+def test_the_cli_uses_the_bdd_method_by_default(capsys):
+    from faultree import cli
+    cli.main([os.path.join(EXAMPLES, "kn_big.json"), "--cut-sets"])
+    out = json.loads(capsys.readouterr().out)
+    assert out["method"] == "bdd" and len(out["cut_sets"]) == 169 and out["complete"]
+
+
+def test_the_gui_engine_uses_the_bdd_method_by_default(monkeypatch):
+    from faultree.gui import engine
+    seen = []
+
+    def spy(tree, **kwargs):
+        result = minimal_cut_sets(tree, **kwargs)
+        seen.append((kwargs, result["method"]))
+        return result
+
+    monkeypatch.setattr(engine, "minimal_cut_sets", spy)
+    engine.analyze_point(_kn_big())
+    assert seen == [({"max_order": 6}, "bdd")]

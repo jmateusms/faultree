@@ -79,7 +79,9 @@
   not). With more than `max_sets` sets, the first `max_sets` in the list's
   order are kept, as before. The enumeration remains as
   `method="enumeration"`; `max_candidates` and `max_basic_events` apply
-  only to it, and `candidates_checked` is `None` for the BDD method.
+  only to it, and `candidates_checked` is `None` for the BDD method. The BDD method
+  is the default of the library, the CLI and the GUI; it costs more on the
+  largest trees (about 3 s more per analysis on an 819k-node BDD).
 - `analyze()` computes the conditional Q of every basic event, and from it
   Birnbaum, criticality, RAW and RRW, in one bottom-up and one top-down pass
   over the BDD instead of one restriction and one model count per event and
