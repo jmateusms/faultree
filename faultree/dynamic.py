@@ -231,12 +231,14 @@ def pand_gates(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Lis
 
     path: List[str] = []
     on_path: Set[str] = set()
+    walked: Set[int] = set()
     stack: List[Tuple[Dict[str, Any], bool, Optional[str]]] = [(tree, False, None)]
     while stack:
         node, leaving, nid = stack.pop()
         if leaving:
             if nid is not None:
                 on_path.discard(path.pop())
+            walked.add(id(node))
             if is_pand(node) and str(node.get("id")) not in seen:
                 seen.add(str(node.get("id")))
                 order.append(node)
@@ -254,6 +256,10 @@ def pand_gates(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Lis
                 raise ValueError(
                     "Cycle detected in tree (id revisited on the same path; a ref"
                     " cycle or a duplicate id): " + " -> ".join(cycle))
+        if id(current) in walked:
+            # Shared: its PAND gates are in already, and it holds no cycle.
+            continue
+        if nid is not None:
             path.append(nid)
             on_path.add(nid)
         stack.append((current, True, nid))
