@@ -15,7 +15,7 @@ import random
 import numpy as np
 import pytest
 
-from faultree import cutsets, minimal_cut_sets
+from faultree import builder, cutsets, minimal_cut_sets
 
 EXAMPLES = os.path.join(os.path.dirname(__file__), "..", "examples")
 
@@ -298,3 +298,22 @@ def test_wide_tree():
     result = minimal_cut_sets(tree, max_sets=1500)
     assert result["complete"]
     assert result["cut_sets"] == [[f"A{i:04d}", f"B{i:04d}"] for i in range(1500)]
+
+
+@pytest.mark.parametrize("method", ["bdd", "enumeration"])
+def test_shared_gates_are_combined_once(method, monkeypatch):
+    # Each gate uses the one below it twice, by ref: a walk that does not
+    # keep shared results combines the bottom gate 2^20 times.
+    tree = {"id": "G0", "gate": "AND", "children": [{"id": "a"}, {"id": "b"}]}
+    gates = [tree]
+    for i in range(1, 21):
+        gates.append({"id": f"G{i}", "gate": "OR" if i % 2 else "AND",
+                      "children": [{"ref": f"G{i - 1}"}, {"ref": f"G{i - 1}"}, {"id": f"e{i}"}]})
+    top = {"id": "TOP", "gate": "OR", "children": gates[::-1]}
+    calls = []
+    semantics = builder._gate_semantics
+    monkeypatch.setattr(builder, "_gate_semantics", lambda *a: calls.append(a[0]["id"]) or semantics(*a))
+    result = minimal_cut_sets(top, method=method, max_order=21)
+    assert result["complete"]
+    # Two walks (the monotone check, then the BDD), each gate once in each.
+    assert len(calls) == 2 * (len(gates) + 1)

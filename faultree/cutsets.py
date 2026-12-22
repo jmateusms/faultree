@@ -51,7 +51,7 @@ def minimal_cut_sets(tree: Dict[str, Any], *, max_order: int = 6,
                              "XOR/signed implicants are not supported")
     registry: Dict[str, Dict[str, Any]] = {}
     gather_nodes(normalized, registry)
-    _walk(normalized, registry, False, lambda node: None, combine)
+    _walk(normalized, registry, False, lambda node: None, combine, {})
     ids: List[str] = []
     collect_basic_events(normalized, ids)
     events = sorted(set(ids))
@@ -317,7 +317,7 @@ def _from_bdd(normalized: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
     bdd = build_manager(normalized)
     family = _Family(max_order)
     with recursion_room(len(bdd.vars)):
-        top = node_to_bdd(bdd, normalized, registry)
+        top = node_to_bdd(bdd, normalized, registry, memo={})
         names = [bdd.var_at_level(level) for level in range(len(bdd.vars))]
         root, dropped = family.minsol(top.manager, bdd.true.node, top.node, max_order)
         counts = family.count(root)
