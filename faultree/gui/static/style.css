@@ -69,7 +69,7 @@ input[type=text], input[type=number] { font-family: var(--mono); font-size: 13px
 /* the segment's overflow: hidden would clip an outline drawn outside it */
 .seg button:focus-visible { outline-offset: -3px; }
 .seg button.on:focus-visible { outline-color: #fff; }
-@media (prefers-reduced-motion: reduce) { .btn:active, .iconbtn:active, .zoom button:active { scale: none; } }
+@media (prefers-reduced-motion: reduce) { .btn:not(:disabled):active, .iconbtn:active, .zoom button:active { scale: none; } }
 
 /* ------------------------------------------------------------- layout --- */
 .layout { display: flex; flex: 1 1 0; min-height: 0; }
