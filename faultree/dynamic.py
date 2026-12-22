@@ -27,7 +27,7 @@ The PAND then enters the main BDD as one variable with that probability, which
 is exact because the module is independent of everything else.
 """
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Generator, List, Optional, Set, Tuple
 import math
 
 import numpy as np
@@ -229,27 +229,41 @@ def pand_gates(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Lis
     order: List[Dict[str, Any]] = []
     seen: Set[str] = set()
 
-    def visit(node: Dict[str, Any], path: List[str]) -> None:
+    path: List[str] = []
+    on_path: Set[str] = set()
+    walked: Set[int] = set()
+    stack: List[Tuple[Dict[str, Any], bool, Optional[str]]] = [(tree, False, None)]
+    while stack:
+        node, leaving, nid = stack.pop()
+        if leaving:
+            if nid is not None:
+                on_path.discard(path.pop())
+            walked.add(id(node))
+            if is_pand(node) and str(node.get("id")) not in seen:
+                seen.add(str(node.get("id")))
+                order.append(node)
+            continue
         current = _resolve(node, registry)
         if current is None:
-            return
+            continue
+        nid = None
         if "id" in current:
             nid = str(current["id"])
             # The main traversal treats a PAND as one event and does not look
             # inside it, so a cycle through a PAND is reported here.
-            if nid in path:
+            if nid in on_path:
                 cycle = path[path.index(nid):] + [nid]
                 raise ValueError(
                     "Cycle detected in tree (id revisited on the same path; a ref"
                     " cycle or a duplicate id): " + " -> ".join(cycle))
-            path = path + [nid]
-        for child in _children(current):
-            visit(child, path)
-        if is_pand(current) and str(current.get("id")) not in seen:
-            seen.add(str(current.get("id")))
-            order.append(current)
-
-    visit(tree, [])
+        if id(current) in walked:
+            # Shared: its PAND gates are in already, and it holds no cycle.
+            continue
+        if nid is not None:
+            path.append(nid)
+            on_path.add(nid)
+        stack.append((current, True, nid))
+        stack.extend((child, False, None) for child in reversed(_children(current)))
     return order
 
 
@@ -299,8 +313,9 @@ def check_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Non
         inputs = _children(gate)
         if len(inputs) < 2:
             raise ValueError(f"PAND gate '{gid}' needs at least two inputs")
-        # Everything inside: allowed gates, and events with a time model.
-        stack = list(inputs)
+        # Everything inside: allowed gates, and events with a time model,
+        # checked from the first input on so that errors name the first.
+        stack = list(reversed(inputs))
         checked: Set[int] = set()
         while stack:
             current = _resolve(stack.pop(), registry)
@@ -317,7 +332,7 @@ def check_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> Non
                 raise ValueError(
                     f"Gate '{nid}' ({current.get('gate')}) cannot be inside PAND gate "
                     f"'{gid}': only {', '.join(MODULE_GATES)} keep a failure time defined")
-            stack.extend(_children(current))
+            stack.extend(reversed(_children(current)))
         # Independence: inputs disjoint, and no event shared with the rest.
         per_input = [_events_under(child, registry) for child in inputs]
         for i in range(len(per_input)):
@@ -366,10 +381,15 @@ def _crossing_bound(rises: List[List[Any]]) -> float:
 
 
 def _contains_pand(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]]) -> bool:
-    current = _resolve(node, registry)
-    if current is None:
-        return False
-    return is_pand(current) or any(_contains_pand(c, registry) for c in _children(current))
+    stack = [node]
+    while stack:
+        current = _resolve(stack.pop(), registry)
+        if current is None:
+            continue
+        if is_pand(current):
+            return True
+        stack.extend(_children(current))
+    return False
 
 
 def _input_rise(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
@@ -382,14 +402,16 @@ def _input_rise(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
     :func:`_rise_events` together."""
     from .builder import _is_house, _is_leaf, node_to_bdd, wmc
     current = _resolve(node, registry)
+    # A PAND gate rises at most as its last input: follow them down.
+    while current is not None and is_pand(current) and _children(current):
+        current = _resolve(_children(current)[-1], registry)
     if current is None or (_is_leaf(current) and _is_house(current)):
         return 0.0
     if _is_leaf(current):
         eid = str(current["id"])
         return high[eid] - low[eid]
-    if is_pand(current):
-        children = _children(current)
-        return _input_rise(children[-1], registry, low, high, bdd, functions) if children else 0.0
+    if is_pand(current):  # one without inputs
+        return 0.0
     if _contains_pand(current, registry):
         return sum((high[e] - low[e] for e in _rise_events(current, registry)), 0.0)
     if id(current) not in functions:
@@ -426,21 +448,28 @@ def _rise_events(node: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
     """Events whose failure can raise the CDF of ``node``: every event of a
     static subtree, and for a PAND gate only those of its last input (the gate
     fails when its last input does)."""
-    from .builder import _is_house, _is_leaf
+    from .builder import _is_house, _is_leaf, run_nested
     memo = {} if memo is None else memo
-    current = _resolve(node, registry)
-    if current is None:
-        return set()
-    key = id(current)
-    if key not in memo:
-        if _is_leaf(current):
-            memo[key] = set() if _is_house(current) else {str(current.get("id"))}
-        elif is_pand(current):
-            children = _children(current)
-            memo[key] = _rise_events(children[-1], registry, memo) if children else set()
-        else:
-            memo[key] = set().union(*(_rise_events(c, registry, memo) for c in _children(current)))
-    return memo[key]
+
+    def walk(node: Dict[str, Any]) -> Generator:  # run by run_nested
+        current = _resolve(node, registry)
+        if current is None:
+            return set()
+        key = id(current)
+        if key not in memo:
+            if _is_leaf(current):
+                memo[key] = set() if _is_house(current) else {str(current.get("id"))}
+            elif is_pand(current):
+                children = _children(current)
+                memo[key] = (yield walk(children[-1])) if children else set()
+            else:
+                parts = []
+                for child in _children(current):
+                    parts.append((yield walk(child)))
+                memo[key] = set().union(*parts)
+        return memo[key]
+
+    return run_nested(walk(node))
 
 
 def _quadrature_grid(events: Dict[str, Dict[str, Any]], rise_of: Any,
@@ -569,8 +598,8 @@ def _wmc_on_grid(bdd: Any, function: Any, cdf: Dict[str, np.ndarray], size: int)
     """``wmc`` of a BDD on the grid, a slice of points at a time: its memo
     holds one array per BDD node, so a large subtree (a wide K_OF_N) on the
     whole grid would hold nodes x points values."""
-    from .builder import wmc
-    chunk = max(256, MAX_WMC_VALUES // max(1, int(function.dag_size)))
+    from .builder import dag_size, wmc
+    chunk = max(256, MAX_WMC_VALUES // max(1, dag_size(function)))
     out = np.empty(size)
     for start in range(0, size, chunk):
         part = {nid: values[start:start + chunk] for nid, values in cdf.items()}
@@ -584,16 +613,17 @@ def _module_pass(nodes: Dict[str, Dict[str, Any]], registry: Dict[str, Dict[str,
                  ) -> Dict[str, float]:
     """Values at the mission time (the grid's last point) of one module's PAND
     gates and inner nodes, from its events' CDFs on the grid."""
-    from dd.autoref import BDD
+    from .builder import BDD
     from .builder import node_to_bdd, wmc
     cdf = dict(cdf)
     gate_ids = [str(g["id"]) for g in gates]
     bdd = BDD()
     bdd.declare(*_tree_order(gates[-1], registry, set(cdf) | set(gate_ids)))  # the outermost gate
+    built: Dict[str, Any] = {}
     for gate in gates:  # innermost first, so nested PAND CDFs exist when needed
         inputs = []
         for child in _children(gate):
-            inputs.append(_wmc_on_grid(bdd, node_to_bdd(bdd, child, registry), cdf, grid.size))
+            inputs.append(_wmc_on_grid(bdd, node_to_bdd(bdd, child, registry, memo=built), cdf, grid.size))
         if bends is None:
             cdf[str(gate["id"])] = ordered_cdf(inputs)
             continue
@@ -632,7 +662,7 @@ def _module_pass(nodes: Dict[str, Dict[str, Any]], registry: Dict[str, Dict[str,
     for nid in members:
         if nid not in out:
             out[nid] = at_t[nid] if nid in at_t else float(
-                wmc(bdd, node_to_bdd(bdd, nodes[nid], registry), at_t))
+                wmc(bdd, node_to_bdd(bdd, nodes[nid], registry, memo=built), at_t))
     return out
 
 
@@ -673,7 +703,7 @@ def quantify_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
 
         def rise_of(low: np.ndarray, high: np.ndarray) -> List[List[Any]]:
             if not rising:
-                from dd.autoref import BDD
+                from .builder import BDD
                 rising["bdd"], rising["functions"] = BDD(), {}
                 rising["bdd"].declare(*_tree_order(outer, registry, set(ids)))
             lo = {e: low[k] for k, e in enumerate(ids)}
@@ -702,8 +732,9 @@ def quantify_pand(tree: Dict[str, Any], registry: Dict[str, Dict[str, Any]],
             inside_gate = _members_of(gate, registry)
             bent = bends[gid] + sum(v for g, v in bends.items() if g in inside_gate)
             details[gid] = {"Q": values[gid],
-                            "abs_error_estimate": max(abs(fine[gid] - coarse[gid]) / 3.0, bent,
-                                                      roundoff * abs(fine[gid])) + unresolved,
+                            "abs_error_estimate": float(max(
+                                abs(fine[gid] - coarse[gid]) / 3.0, bent,
+                                roundoff * abs(fine[gid])) + unresolved),
                             "steps": steps, "grid_points": int(fine_grid.size),
                             "mission_time": t}
     return PandResult(gates={str(g["id"]): values[str(g["id"])] for g in gates},

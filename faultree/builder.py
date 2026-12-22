@@ -1,22 +1,117 @@
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from time import perf_counter
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple, Union
 import csv
 import io
 import math
 import numpy as np
 import os
 import re
+import sys
+import threading
 
 try:
-    from dd.autoref import BDD, Function
+    import dd.autoref
+    import dd.bdd
+    from dd.autoref import Function
 except Exception as e:
     raise RuntimeError("dd package is required. Install with `pip install dd`.") from e
 
+
+class _Manager(dd.bdd.BDD):
+    def __del__(self) -> None:
+        # dd's __del__ frees every node one at a time (about 1.3 s for a
+        # million nodes), and when the garbage collector takes the manager
+        # before functions of the same reference cycle (after an exception,
+        # say), it raises an AssertionError that dumps every table. The
+        # memory is freed either way.
+        pass
+
+
+class BDD(dd.autoref.BDD):
+    """dd's BDD, whose manager skips dd's check at teardown."""
+
+    def __init__(self, levels: Optional[Dict[str, int]] = None) -> None:
+        super().__init__(levels)
+        self._bdd.__class__ = _Manager
+
 from .dynamic import DEFAULT_PAND_STEPS, PandResult, check_pand, is_pand, module_members, quantify_pand
 from .rbd import is_rbd, rbd_to_tree
+
+
+_recursion_lock = threading.Lock()
+_recursion_needs: List[int] = []
+_recursion_base = 0
+
+#: Python frames that fit in one MiB of C stack before 3.11, with a margin:
+#: on 3.10, a wide OR gate crashed the interpreter at 9000 frames of dd's
+#: ``_ite`` on an 8 MiB stack and raised RecursionError at 8000.
+_FRAMES_PER_MIB_BEFORE_311 = 750
+
+
+def _recursion_cap(version: Tuple[int, int], stack_bytes: Optional[int]) -> Optional[int]:
+    """The highest safe recursion limit: before 3.11 each Python call also
+    takes C stack, so a limit set too high segfaults instead of raising
+    RecursionError. None (3.11 and later) means no cap; an unknown stack
+    gives 0, which keeps the current limit."""
+    if version >= (3, 11):
+        return None
+    if not stack_bytes:
+        return 0
+    return int(stack_bytes / 2 ** 20 * _FRAMES_PER_MIB_BEFORE_311)
+
+
+def _stack_bytes() -> Optional[int]:
+    """The smaller of the main thread's and new threads' C stacks."""
+    try:
+        import resource
+    except ImportError:  # Windows: stack sizes are set at link time
+        return None
+    soft = resource.getrlimit(resource.RLIMIT_STACK)[0]
+    if soft == resource.RLIM_INFINITY:
+        # glibc gives new threads 2 MiB when the stack limit is unlimited.
+        soft = 2 * 2 ** 20
+    if soft <= 0:
+        return None
+    return min(soft, threading.stack_size() or soft)
+
+
+_RECURSION_CAP = _recursion_cap(sys.version_info[:2], _stack_bytes())
+
+
+@contextmanager
+def recursion_room(levels: int):
+    """Raise Python's recursion limit while a BDD of ``levels`` variables is
+    built or restricted: dd's pure-Python BDD recurses once per level, so a
+    tree of about a thousand events or more hit the default limit of 1000.
+    The limit is global to the interpreter; it stays at the largest need of
+    the threads inside this context and returns to its value when the last
+    one leaves. Before Python 3.11 it stays below what the C stack holds, so
+    a tree too wide for it raises RecursionError rather than crashing."""
+    global _recursion_base
+    with _recursion_lock:
+        if not _recursion_needs:
+            _recursion_base = sys.getrecursionlimit()
+        need = _recursion_base + 3 * levels
+        if _RECURSION_CAP is not None:
+            need = min(need, max(_recursion_base, _RECURSION_CAP))
+        _recursion_needs.append(need)
+        sys.setrecursionlimit(max(_recursion_needs))
+    try:
+        yield
+    finally:
+        with _recursion_lock:
+            _recursion_needs.remove(need)
+            sys.setrecursionlimit(max(_recursion_needs, default=_recursion_base))
+
+
+def dag_size(function: Function) -> int:
+    """``function.dag_size`` (dd counts the nodes recursively)."""
+    with recursion_room(len(function.bdd.vars)):
+        return function.dag_size
 
 
 @dataclass(frozen=True)
@@ -97,21 +192,23 @@ def _leaf_id(node: Dict[str, Any]) -> str:
 def collect_basic_events(node: Dict[str, Any], vars_out: List[str]) -> None:
     # ref nodes are skipped: every ref target must also appear literally
     # somewhere in the tree, so its id is collected on that occurrence.
-    if not isinstance(node, dict):
-        raise ValueError(f"Tree node must be a JSON object, got: {node!r}")
-    if "ref" in node:
-        return
-    if _is_leaf(node):
-        if not _is_house(node):
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            raise ValueError(f"Tree node must be a JSON object, got: {node!r}")
+        if "ref" in node:
+            continue
+        if _is_leaf(node):
+            if not _is_house(node):
+                vars_out.append(_leaf_id(node))
+            continue
+        if is_pand(node):
+            # A PAND gate is quantified as an independent module (faultree.dynamic)
+            # and enters the BDD as one variable named by its id.
             vars_out.append(_leaf_id(node))
-        return
-    if is_pand(node):
-        # A PAND gate is quantified as an independent module (faultree.dynamic)
-        # and enters the BDD as one variable named by its id.
-        vars_out.append(_leaf_id(node))
-        return
-    for ch in _children_of(node):
-        collect_basic_events(ch, vars_out)
+            continue
+        stack.extend(reversed(_children_of(node)))
 
 
 def build_manager(tree: Dict[str, Any], ordering: Optional[List[str]] = None) -> BDD:
@@ -210,7 +307,12 @@ def _gate_semantics(node: Dict[str, Any], n_children: int, success_mode: bool) -
         if success_mode:
             return ("AT_LEAST_K", n_children - k + 1)
         return ("AT_LEAST_K", k)
-    raise ValueError(f"Unsupported gate: {gate}")
+    gates = ("AND", "OR", "XOR", "K_OF_N", "INHIBIT", "PAND")
+    if isinstance(gate, str) and gate.strip().upper() in gates:
+        hint = f"gate names are upper case: did you mean '{gate.strip().upper()}'?"
+    else:
+        hint = "the gates are " + ", ".join(gates)
+    raise ValueError(f"Unsupported gate: {gate} ({hint})")
 
 
 def _walk(node: Dict[str, Any],
@@ -218,63 +320,86 @@ def _walk(node: Dict[str, Any],
           success_mode: bool,
           leaf: Callable[[Dict[str, Any]], Any],
           combine: Callable[[str, Optional[int], List[Any]], Any],
-          path: Optional[List[str]] = None) -> Any:
+          memo: Optional[Dict[str, Any]] = None) -> Any:
     """Shared traversal for all tree renderings (BDD / expression / symbolic).
 
     Resolves ref nodes through the registry and detects reference cycles by
-    tracking the ids currently on the recursion path (re-visits off the path
-    are legitimate DAG sharing, not cycles)."""
-    if path is None:
-        path = []
-    if "ref" in node:
-        if not registry:
-            raise ValueError(f"Reference node '{node['ref']}' encountered without a node registry")
-        target = registry.get(str(node["ref"]))
-        if target is None:
-            raise ValueError(f"Unknown ref: {node['ref']}")
-        return _walk(target, registry, success_mode, leaf, combine, path)
-    nid = str(node["id"]) if "id" in node else None
-    if nid is not None and nid in path:
-        cycle = path[path.index(nid):] + [nid]
-        raise ValueError(
-            "Cycle detected in tree (id revisited on the same path; a ref"
-            " cycle or a duplicate id): " + " -> ".join(cycle))
-    if nid is not None:
-        path.append(nid)
-    try:
+    tracking the ids currently on the path from the top (re-visits off the
+    path are legitimate DAG sharing, not cycles). An explicit stack, so the
+    depth of the tree is not bounded by the recursion limit; children are
+    walked left to right, as a recursive walk would. ``memo`` keeps the
+    value of every node with an id, for later walks over the same tree: a
+    node already in it is not walked again (its subtree had no cycle, or
+    its walk would have raised)."""
+    path: List[str] = []
+    on_path = set()
+    values: List[Any] = []
+    # (node, None) enters a node; (gate, (id, number of inputs)) combines
+    # the values of its inputs once they are all on ``values``.
+    stack: List[Tuple[Dict[str, Any], Any]] = [(node, None)]
+    while stack:
+        node, gate = stack.pop()
+        if gate is not None:
+            nid, n = gate
+            parts = values[len(values) - n:]
+            del values[len(values) - n:]
+            kind, k = _gate_semantics(node, n, success_mode)
+            values.append(combine(kind, k, parts))
+            if nid is not None:
+                on_path.discard(path.pop())
+                if memo is not None:
+                    memo[nid] = values[-1]
+            continue
+        if "ref" in node:
+            if not registry:
+                raise ValueError(f"Reference node '{node['ref']}' encountered without a node registry")
+            target = registry.get(str(node["ref"]))
+            if target is None:
+                raise ValueError(f"Unknown ref: {node['ref']}")
+            node = target
+        nid = str(node["id"]) if "id" in node else None
+        if memo is not None and nid in memo:
+            values.append(memo[nid])
+            continue
+        if nid is not None and nid in on_path:
+            cycle = path[path.index(nid):] + [nid]
+            raise ValueError(
+                "Cycle detected in tree (id revisited on the same path; a ref"
+                " cycle or a duplicate id): " + " -> ".join(cycle))
         if _is_leaf(node) or is_pand(node):
             _leaf_id(node)
-            return leaf(node)
+            values.append(leaf(node))
+            continue
         children = _children_of(node)
         if not children:
             raise ValueError(
                 f"Gate '{node.get('gate')}' node '{nid}' has no children")
-        parts = [_walk(ch, registry, success_mode, leaf, combine, path)
-                 for ch in children]
-        kind, k = _gate_semantics(node, len(parts), success_mode)
-        return combine(kind, k, parts)
-    finally:
         if nid is not None:
-            path.pop()
+            path.append(nid)
+            on_path.add(nid)
+        stack.append((node, (nid, len(children))))
+        stack.extend((child, None) for child in reversed(children))
+    return values[0]
 
 
-def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, success_mode: bool = False) -> Function:
+def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, success_mode: bool = False,
+                memo: Optional[Dict[str, Function]] = None) -> Function:
     def leaf(n: Dict[str, Any]) -> Function:
         if _is_house(n):
             return bdd.true if _house_value(n, success_mode) else bdd.false
         return bdd.var(str(n["id"]))
 
     def combine(kind: str, k: Optional[int], parts: List[Function]) -> Function:
-        if kind == "AND":
-            r = bdd.true
-            for f in parts:
-                r = bdd.apply('&', r, f)
-            return r
-        if kind == "OR":
-            r = bdd.false
-            for f in parts:
-                r = bdd.apply('|', r, f)
-            return r
+        if kind in ("AND", "OR"):
+            # Pairwise, not left to right: folding n inputs one at a time
+            # re-walks the growing result each step, O(n^2) for a wide gate.
+            op = '&' if kind == "AND" else '|'
+            if not parts:
+                return bdd.true if kind == "AND" else bdd.false
+            while len(parts) > 1:
+                parts = [bdd.apply(op, parts[i], parts[i + 1]) if i + 1 < len(parts) else parts[i]
+                         for i in range(0, len(parts), 2)]
+            return parts[0]
         if kind == "EXACTLY_K":
             return exactly_k(bdd, parts, k)
         if kind == "NOT_EXACTLY_K":
@@ -283,7 +408,8 @@ def node_to_bdd(bdd: BDD, node: Dict[str, Any], registry: Optional[Dict[str, Dic
             return _at_least_k(bdd, parts, k, {})
         raise ValueError(f"Unsupported gate kind: {kind}")
 
-    return _walk(node, registry, success_mode, leaf, combine)
+    with recursion_room(len(bdd.vars)):
+        return _walk(node, registry, success_mode, leaf, combine, memo)
 
 
 def node_to_expr(node: Dict[str, Any], registry: Optional[Dict[str, Dict[str, Any]]] = None, use_names: bool = False, success_mode: bool = False) -> str:
@@ -350,21 +476,92 @@ def node_to_symbolic(node: Dict[str, Any], registry: Optional[Dict[str, Dict[str
     return _walk(node, registry, success_mode, leaf, combine)
 
 
-def _node_signature(value: Any) -> Any:
-    """Return a comparison-safe, deterministic representation of JSON input."""
-    if isinstance(value, dict):
-        return tuple(sorted((str(k), _node_signature(v)) for k, v in value.items()))
-    if isinstance(value, (list, tuple)):
-        return tuple(_node_signature(v) for v in value)
-    if isinstance(value, np.ndarray):
-        return ("ndarray", tuple(_node_signature(v) for v in value.tolist()))
-    if isinstance(value, np.generic):
-        return value.item()
-    return value
+def run_nested(call: Generator[Any, Any, Any]) -> Any:
+    """Run a recursive function written as a generator without Python
+    recursion: it yields each inner call (a generator) and receives its
+    value, or has its exception raised at the ``yield``, as a call would."""
+    stack = [call]
+    value: Any = None
+    error: Optional[BaseException] = None
+    while True:
+        try:
+            inner = stack[-1].throw(error) if error is not None else stack[-1].send(value)
+        except StopIteration as done:
+            stack.pop()
+            value, error = done.value, None
+            if not stack:
+                return value
+            continue
+        except BaseException as raised:
+            stack.pop()
+            if not stack:
+                raise
+            value, error = None, raised
+            continue
+        stack.append(inner)
+        value, error = None, None
+
+
+class _Signatures:
+    """Structural ids of JSON values: two values get the same id when they
+    are equal, dict keys compared as strings and in any order. Each value is
+    numbered from the ids of its items, so nothing recurses, and a dict met
+    again is not walked again (the values must not change meanwhile)."""
+
+    def __init__(self) -> None:
+        self.ids: Dict[Any, int] = {}
+        self.of_dict: Dict[int, int] = {}
+        self.kept: List[Any] = []  # keeps numbered dicts alive, so ids stay theirs
+
+    def number(self, key: Any) -> int:
+        try:
+            return self.ids.setdefault(key, len(self.ids))
+        except TypeError:  # an unhashable leaf
+            return self.ids.setdefault(("repr", repr(key)), len(self.ids))
+
+    def __call__(self, value: Any) -> int:
+        done: List[int] = []
+        stack: List[Tuple[Any, Any]] = [(value, None)]
+        while stack:
+            item, tag = stack.pop()
+            if tag is not None:
+                n, keys = tag[1], tag[2]
+                parts = done[len(done) - n:]
+                del done[len(done) - n:]
+                if tag[0] == "dict":
+                    sig = self.number(("dict", tuple(sorted(zip(keys, parts)))))
+                    self.of_dict[id(item)] = sig
+                    self.kept.append(item)
+                else:
+                    sig = self.number((tag[0], tuple(parts)))
+                done.append(sig)
+            elif isinstance(item, dict):
+                if id(item) in self.of_dict:
+                    done.append(self.of_dict[id(item)])
+                    continue
+                stack.append((item, ("dict", len(item), [str(k) for k in item])))
+                stack.extend((v, None) for v in reversed(list(item.values())))
+            elif isinstance(item, (list, tuple)):
+                stack.append((item, ("list", len(item), None)))
+                stack.extend((v, None) for v in reversed(item))
+            elif isinstance(item, np.ndarray):
+                items = item.tolist()
+                items = items if isinstance(items, list) else [items]
+                stack.append((items, ("ndarray", len(items), None)))
+                stack.extend((v, None) for v in reversed(items))
+            else:
+                done.append(self.number(("leaf", item.item() if isinstance(item, np.generic) else item)))
+        return done[0]
+
+
+def _node_signature(value: Any) -> int:
+    """A comparison-safe, deterministic representation of JSON input (see
+    :class:`_Signatures`; compare only signatures from one instance)."""
+    return _Signatures()(value)
 
 
 def _add_node_definition(acc: Dict[str, Dict[str, Any]], nid: str,
-                         node: Dict[str, Any]) -> None:
+                         node: Dict[str, Any], signature: Optional[_Signatures] = None) -> None:
     """Register an event definition, permitting only exact repeated copies.
 
     Repeating an identical definition is useful for formats that inline a
@@ -372,33 +569,49 @@ def _add_node_definition(acc: Dict[str, Dict[str, Any]], nid: str,
     never silently replace the definition used by refs or result reporting.
     """
     previous = acc.get(nid)
+    signature = signature or _Signatures()
     if previous is None:
         acc[nid] = node
-    elif _node_signature(previous) != _node_signature(node):
+    elif previous is not node and signature(previous) != signature(node):
         raise ValueError(
             f"Conflicting duplicate id '{nid}' (event id): repeated definitions "
             "must be identical (or use {'ref': id} for sharing)")
 
 
 def gather_nodes(node: Dict[str, Any], acc: Dict[str, Dict[str, Any]]) -> None:
-    positions: Dict[str, str] = {}
+    # Positions are linked (parent position, child index) pairs, spelled out
+    # only for an error message: as strings they grow with the depth.
+    positions: Dict[str, Any] = {}
 
-    def visit(current: Dict[str, Any], path: str) -> None:
+    def spell(position: Any) -> str:
+        indices = []
+        while position is not None:
+            position, index = position
+            indices.append(f".children[{index}]")
+        return "root" + "".join(reversed(indices))
+
+    signature = _Signatures()
+    stack: List[Tuple[Any, Any]] = [(node, None)]
+    while stack:
+        current, position = stack.pop()
         if not isinstance(current, dict):
-            raise ValueError(f"Tree node at {path} must be a JSON object")
+            raise ValueError(f"Tree node at {spell(position)} must be a JSON object")
         if "ref" in current:
-            return
+            continue
         if "id" in current:
             nid = str(current["id"])
             try:
-                _add_node_definition(acc, nid, current)
+                _add_node_definition(acc, nid, current, signature)
             except ValueError as error:
-                raise ValueError(f"{error}; positions: {positions.get(nid, 'existing registry')} and {path}") from error
-            positions.setdefault(nid, path)
-        for index, child in enumerate(_children_of(current)):
-            visit(child, f"{path}.children[{index}]")
-
-    visit(node, "root")
+                first = positions.get(nid)
+                raise ValueError(
+                    f"{error}; positions: "
+                    f"{'existing registry' if first is None else spell(first)}"
+                    f" and {spell(position)}") from error
+            positions.setdefault(nid, position)
+        children = _children_of(current)
+        stack.extend((children[index], (position, index))
+                     for index in range(len(children) - 1, -1, -1))
 
 
 def _check_special_events(tree: Dict[str, Any]) -> None:
@@ -417,7 +630,7 @@ def _check_special_events(tree: Dict[str, Any]) -> None:
     # itself when it has none).
     owners: Dict[str, Any] = {}
 
-    def visit(node: Dict[str, Any], parent: Optional[Dict[str, Any]]) -> None:
+    def enter(node: Dict[str, Any], parent: Optional[Dict[str, Any]]) -> None:
         if "ref" in node:
             target = registry.get(str(node["ref"]))
             if target is not None and target.get("event_type") == "conditioning":
@@ -446,18 +659,28 @@ def _check_special_events(tree: Dict[str, Any]) -> None:
                 raise ValueError(
                     f"Conditioning event '{nid}' appears more than once, under "
                     "different INHIBIT gates: it belongs to one INHIBIT gate")
-        children = _children_of(node)
-        for child in children:
-            visit(child, node)
+
+    def leave(node: Dict[str, Any]) -> None:
         if node.get("gate") == "INHIBIT":
+            children = _children_of(node)
             conditions = [c for c in children
                           if "ref" not in c and c.get("event_type") == "conditioning"]
             if len(children) != 2 or len(conditions) != 1:
                 raise ValueError(
-                    f"INHIBIT gate '{nid}' needs exactly two inputs: the input "
+                    f"INHIBIT gate '{node.get('id')}' needs exactly two inputs: the input "
                     "event and one conditioning event (event_type 'conditioning')")
 
-    visit(tree, None)
+    stack: List[Tuple[Dict[str, Any], Optional[Dict[str, Any]], bool]] = [(tree, None, False)]
+    while stack:
+        node, parent, done = stack.pop()
+        if done:
+            leave(node)
+            continue
+        enter(node, parent)
+        if "ref" in node:
+            continue
+        stack.append((node, parent, True))
+        stack.extend((child, node, False) for child in reversed(_children_of(node)))
 
 
 def var_probs_from_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -626,31 +849,27 @@ def wmc(bdd: BDD, func: Function, var_prob: Dict[str, Any], allow_missing: bool 
     turn the engine's relative accuracy into ~1e-16 absolute and floor
     rare-event probabilities to 0; pushing the complement down keeps every
     partial result a non-negative sum of products."""
-    memo: Dict[int, Any] = {}
-
-    def rec(u: Function) -> Any:
-        if u == bdd.true:
-            return 1.0
-        if u == bdd.false:
-            return 0.0
-        key = int(u)
-        r = memo.get(key)
-        if r is None:
-            pv = _event_probability(var_prob, u.var, allow_missing)
-            hi, lo = u.high, u.low
-            if u.negated:
-                hi, lo = ~hi, ~lo
-            r = pv * rec(hi) + (1.0 - pv) * rec(lo)
-            memo[key] = r
-        return r
-
-    try:
-        return rec(func)
-    finally:
-        # rec refers to itself, so this frame lives until the cycle collector
-        # runs; with array probabilities the memo would hold one array per
-        # BDD node until then.
-        memo.clear()
+    manager = func.manager
+    true_ref = bdd.true.node
+    memo: Dict[int, Any] = {true_ref: 1.0, -true_ref: 0.0}
+    # An explicit stack: recursion would go one Python frame deep per level.
+    stack = [func.node]
+    while stack:
+        u = stack[-1]
+        if u in memo:
+            stack.pop()
+            continue
+        level, low, high = manager.succ(u)
+        if u < 0:
+            low, high = -low, -high
+        pending = [c for c in (high, low) if c not in memo]
+        if pending:
+            stack.extend(pending)
+            continue
+        stack.pop()
+        pv = _event_probability(var_prob, manager.var_at_level(level), allow_missing)
+        memo[u] = pv * memo[high] + (1.0 - pv) * memo[low]
+    return memo[func.node]
 
 
 def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -673,13 +892,14 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
         def indexed(kind: str) -> Dict[str, Dict[str, Any]]:
             result: Dict[str, Dict[str, Any]] = {}
             positions = {}
+            signature = _Signatures()
             for index, definition in enumerate(tree[kind]):
                 label = definition["label"]
                 previous = result.get(label)
                 if previous is None:
                     result[label] = definition
                     positions[label] = index
-                elif _node_signature(previous) != _node_signature(definition):
+                elif signature(previous) != signature(definition):
                     raise ValueError(
                         f"Conflicting duplicate id '{label}' (event id) in {kind}: "
                         f"positions {kind}[{positions[label]}] and {kind}[{index}]; "
@@ -703,18 +923,35 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
 
         # Diagnose graph cycles before inferring a root: a closed cycle has
         # no unreferenced node, but the cycle is the actionable error.
-        def check_flat_cycles(nid: str, path: List[str]) -> None:
-            if nid in path:
-                cycle = path[path.index(nid):] + [nid]
-                raise ValueError(
-                    "Cycle detected in flat-format branches: " + " -> ".join(cycle))
-            if nid not in ft_nodes:
-                return
-            for child_id in ft_nodes[nid].get("branches", []):
-                check_flat_cycles(child_id, path + [nid])
+        # Depth first from each label in turn, as a recursive walk would; a
+        # node already walked to the end is skipped: no cycle is reachable
+        # from it, so the first cycle found, and its message, are the same.
+        acyclic: Set[str] = set()
+
+        def check_flat_cycles(start: str) -> None:
+            path: List[str] = []
+            on_path: Set[str] = set()
+            stack: List[Tuple[str, bool]] = [(start, False)]
+            while stack:
+                nid, leaving = stack.pop()
+                if leaving:
+                    on_path.discard(path.pop())
+                    acyclic.add(nid)
+                    continue
+                if nid in on_path:
+                    cycle = path[path.index(nid):] + [nid]
+                    raise ValueError(
+                        "Cycle detected in flat-format branches: " + " -> ".join(cycle))
+                if nid not in ft_nodes or nid in acyclic:
+                    continue
+                path.append(nid)
+                on_path.add(nid)
+                stack.append((nid, True))
+                stack.extend((child, False)
+                             for child in reversed(ft_nodes[nid].get("branches", [])))
 
         for label in ft_nodes:
-            check_flat_cycles(label, [])
+            check_flat_cycles(label)
 
         root_id = None
         if "analysis" in tree and "esd_nodes" in tree:
@@ -744,7 +981,7 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
         if root_id not in all_nodes:
             raise ValueError(f"Flat-format root '{root_id}' not found in definitions")
 
-        def build_recursive(nid: str, path: List[str]) -> Dict[str, Any]:
+        def build_recursive(nid: str, path: List[str]) -> Generator[Any, Any, Any]:
             if nid in path:
                 cycle = path[path.index(nid):] + [nid]
                 raise ValueError(
@@ -782,7 +1019,7 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
                 path.append(nid)
                 try:
                     for child_id in node_def.get("branches", []):
-                        child = build_recursive(child_id, path)
+                        child = yield build_recursive(child_id, path)
                         if child:
                             children.append(child)
                 finally:
@@ -790,7 +1027,7 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
                 new_node["children"] = children
             return new_node
 
-        normalized = build_recursive(root_id, [])
+        normalized = run_nested(build_recursive(root_id, []))
         for key in ("mission_time", "time_unit"):
             if key in tree:
                 normalized[key] = tree[key]
@@ -803,6 +1040,9 @@ def normalize_tree(tree: Dict[str, Any]) -> Dict[str, Any]:
         _check_special_events(normalized)
         check_pand(normalized, reachable)
         return normalized
+    top_id = tree.get("id")
+    if top_id is None or (isinstance(top_id, str) and not top_id.strip()):
+        raise ValueError("The top event needs an 'id' (results are keyed by it)")
     # Also validate recursive trees early, before BDD construction or output
     # maps can silently overwrite an id.
     registry: Dict[str, Dict[str, Any]] = {}
@@ -918,12 +1158,41 @@ def _prepared_probabilities(tree: Dict[str, Any], probs_by_id: Union[Dict[str, A
     return base_probs
 
 
+def copy_tree(value: Any) -> Any:
+    """``copy.deepcopy`` of a tree without recursion (shared objects stay
+    shared): deepcopy recurses three frames per level of nesting."""
+    memo: Dict[int, Any] = {}
+
+    def make(item: Any) -> Tuple[Any, bool]:
+        if not isinstance(item, (dict, list)):
+            return deepcopy(item, memo), False
+        if id(item) in memo:
+            return memo[id(item)], False
+        made = memo[id(item)] = type(item)()
+        return made, True
+
+    top, fresh = make(value)
+    stack = [(value, top)] if fresh else []
+    while stack:
+        source, target = stack.pop()
+        pairs = source.items() if isinstance(source, dict) else enumerate(source)
+        for key, item in pairs:
+            made, fresh = make(item)
+            if isinstance(target, dict):
+                target[key] = made
+            else:
+                target.append(made)
+            if fresh:
+                stack.append((item, made))
+    return top
+
+
 def _faultree_version() -> str:
     try:
         return version("faultree")
     except PackageNotFoundError:
         # Useful for source checkouts that have not been installed yet.
-        return "0.4.0"
+        return "0.5.0"
 
 
 def compile_tree(tree: Dict[str, Any], ordering: Optional[List[str]] = None,
@@ -934,13 +1203,14 @@ def compile_tree(tree: Dict[str, Any], ordering: Optional[List[str]] = None,
     ``ordering`` remains entirely caller-selected. This function deliberately
     does not apply a heuristic or mutate the declared model order.
     """
-    normalized = deepcopy(normalize_tree(tree))
+    normalized = copy_tree(normalize_tree(tree))
     bdd = build_manager(normalized, ordering)
     nodes: Dict[str, Dict[str, Any]] = {}
     gather_nodes(normalized, nodes)
     inside = module_members(normalized, nodes)
+    built: Dict[str, Function] = {}
     event_functions = {
-        nid: node_to_bdd(bdd, node, nodes, success_mode=success_mode)
+        nid: node_to_bdd(bdd, node, nodes, success_mode=success_mode, memo=built)
         for nid, node in nodes.items() if nid not in inside
     }
     top_id = str(normalized["id"])
@@ -1019,11 +1289,12 @@ _ONE_PASS_IMPORTANCE = True
 def _conditional_q_per_event(bdd: BDD, top: Function, var_prob: Dict[str, Any],
                              events: List[str], allow_missing: bool,
                              top_q: Any) -> Dict[str, Dict[str, Any]]:
-    return {
-        event: {"true": wmc(bdd, bdd.let({event: True}, top), var_prob, allow_missing=allow_missing),
-                "false": wmc(bdd, bdd.let({event: False}, top), var_prob, allow_missing=allow_missing)}
-        for event in events
-    }
+    with recursion_room(len(bdd.vars)):
+        return {
+            event: {"true": wmc(bdd, bdd.let({event: True}, top), var_prob, allow_missing=allow_missing),
+                    "false": wmc(bdd, bdd.let({event: False}, top), var_prob, allow_missing=allow_missing)}
+            for event in events
+        }
 
 
 def _add(total: Optional[Tuple[Any, Any]], value: Any) -> Tuple[Any, Any]:
@@ -1198,8 +1469,9 @@ def _conditional_q_one_pass(bdd: BDD, top: Function, var_prob: Dict[str, Any],
                 else:
                     value = _total(_add(skip, _total(sums[slot])))
                     if np.ndim(value) and np.ptp(value) <= 1e-9 * np.max(np.abs(value)):
-                        value = wmc(bdd, bdd.let({event: key == "true"}, top), var_prob,
-                                    allow_missing=allow_missing)
+                        with recursion_room(n_levels):
+                            restricted = bdd.let({event: key == "true"}, top)
+                        value = wmc(bdd, restricted, var_prob, allow_missing=allow_missing)
                     # Rounding of a sum of terms may pass 1 by an ulp.
                     value = np.minimum(value, 1.0) if np.ndim(value) else min(value, 1.0)
                 values[key] = value
@@ -1322,7 +1594,7 @@ def benchmark_orderings(tree: Dict[str, Any], orderings: Iterable[List[str]],
         results.append({
             "ordering": list(compiled.ordering),
             "bdd_nodes": len(compiled.bdd),
-            "top_bdd_nodes": compiled.top.dag_size,
+            "top_bdd_nodes": dag_size(compiled.top),
             "compile_seconds": compile_seconds,
             **measurement,
         })
@@ -1341,18 +1613,11 @@ def compute_event_probabilities(bdd: BDD, tree: Dict[str, Any], probs_by_id: Uni
     gather_nodes(tree, nodes)
     prob_out: Dict[str, Any] = {}
     bdd_cache: Dict[str, Function] = {}
-    def build_cached(n: Dict[str, Any]) -> Function:
-        nid = str(n["id"])
-        if nid in bdd_cache:
-            return bdd_cache[nid]
-        f = node_to_bdd(bdd, n, nodes, success_mode=success_mode)
-        bdd_cache[nid] = f
-        return f
     for nid, n in nodes.items():
         if nid in pand.inside:
             prob_out[nid] = _as_input(pand.inside[nid], success_mode)
             continue
-        f = build_cached(n)
+        f = node_to_bdd(bdd, n, nodes, success_mode=success_mode, memo=bdd_cache)
         prob_out[nid] = wmc(bdd, f, base_probs, allow_missing=allow_missing)
     return prob_out
 

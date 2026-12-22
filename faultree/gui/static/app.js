@@ -831,8 +831,7 @@ function renderCuts() {
   const mo = el("input", { type: "number", min: 1, max: 12, value: S.maxOrder, style: "width:58px" }, lab);
   mo.addEventListener("change", () => { const v = Number(mo.value); if (Number.isInteger(v) && v >= 1 && v <= 12) { S.maxOrder = v; S.version++; scheduleAnalysis(); } });
   if (!cs.available) {
-    const why = /XOR|monotone/i.test(cs.error || "") ? t("cuts.xor")
-      : /max_basic_events/.test(cs.error || "") ? t("cuts.tooMany", { n: cs.limit ?? 32 }) : t("cuts.error", { msg: cs.error });
+    const why = /XOR|monotone/i.test(cs.error || "") ? t("cuts.xor") : t("cuts.error", { msg: cs.error });
     el("p", { class: "empty" }, host, why);
     return;
   }

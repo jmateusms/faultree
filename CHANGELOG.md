@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — YYYY-MM-DD
 
 ### Added
 - NUREG-0492 symbols: house events (`event_type: "house"`, `state`
@@ -66,6 +66,22 @@
   is left out.
 
 ### Changed
+- `minimal_cut_sets()` computes the minimal cut sets from the BDD (Rauzy's
+  minimal solutions, as a zero-suppressed BDD), exactly up to `max_order`,
+  for trees of any number of events; the CLI's `--cut-sets` and the GUI use
+  it. Where the bounded enumeration was complete the list is the same. It
+  was not complete for `examples/kn_big.json`, which has 169 minimal cut
+  sets: the enumeration listed 69 before its 10 000-candidate cap, and it
+  rejected trees of more than 32 basic events (the GUI showed no cut sets
+  for them). New result fields: `method`, `complete_to_order` (the order up
+  to which an incomplete list holds every set) and `count_by_order` (the
+  number of minimal cut sets of each order up to `max_order`, listed or
+  not). With more than `max_sets` sets, the first `max_sets` in the list's
+  order are kept, as before. The enumeration remains as
+  `method="enumeration"`; `max_candidates` and `max_basic_events` apply
+  only to it, and `candidates_checked` is `None` for the BDD method. The BDD method
+  is the default of the library, the CLI and the GUI; it costs more on the
+  largest trees (about 3 s more per analysis on an 819k-node BDD).
 - `analyze()` computes the conditional Q of every basic event, and from it
   Birnbaum, criticality, RAW and RRW, in one bottom-up and one top-down pass
   over the BDD instead of one restriction and one model count per event and
@@ -73,6 +89,66 @@
   non-negative terms (compensated), so results agree with the previous method
   to about 1e-15 relative, rare events included; keys, types and shapes are
   unchanged.
+- `wmc()` walks the BDD with an explicit stack on the raw node references:
+  same sums in the same order, about 6x faster (2.6 s to 0.46 s on an
+  819k-node BDD).
+
+### Fixed
+- Trees with about a thousand basic events or more raised `RecursionError`:
+  dd's BDD recurses once per variable level. Building, restricting and
+  counting now raise Python's recursion limit by three frames per level
+  while they run (thread-safe, restored afterwards), and `wmc()` no longer
+  recurses.
+- Before Python 3.11, where each Python call also takes C stack, the raised
+  limit stays within the thread's C stack (750 frames per MiB), so a tree
+  too wide for it raises `RecursionError` instead of crashing the
+  interpreter; on Python 3.10 with an 8 MiB stack that is above about
+  6000 events in one gate.
+- AND and OR gates with many inputs took quadratic time to build: the
+  inputs were folded one at a time, each step walking the whole result.
+  They are now joined pairwise. analyze() on a 3000-input OR gate takes
+  0.14 s (10.4 s before, once the recursion limit allowed it); the
+  60-event random benchmark tree compiles in 3.5 s instead of 6.1 s.
+- A tree nested about 250 gates deep raised `RecursionError`: the tree
+  walks (`gather_nodes`, the validation of special events and PAND gates,
+  the copy in `compile_tree`, `_walk` behind the BDD and the expressions,
+  and the path-set expansion) recursed once or more per level, as did the
+  flat format's cycle check and expansion, the comparison of a gate
+  repeated literally, `tree_to_rbd()`/`rbd_to_tree()` and the PAND error
+  bounds. They now use explicit stacks; chains of 5000 nested gates are
+  analyzed in all these forms, and their cut and path sets found. Comparing
+  repeated definitions numbers each subtree once, instead of once per
+  enclosing repeat, and the flat cycle check skips nodes already walked. `compile_tree()` and
+  `compute_event_probabilities()` also build each gate's BDD once instead
+  of once per enclosing gate, which was quadratic in the depth.
+- When several events inside a PAND gate lacked a failure model, the error
+  named the last one; it now names the first, in the order of the inputs.
+- `pand_probabilities()` gave `abs_error_estimate` as a NumPy float64
+  instead of a float when the rounding term was the largest (inputs whose
+  sums the grid integrates exactly, or very rare ones).
+- An unknown gate name gave only `Unsupported gate: or`. The error now
+  says that gate names are upper case and suggests `OR` (likewise for
+  `k_of_n`, `pand`...), or lists the gates.
+- dd's BDD manager checks at teardown that no node is still referenced:
+  it frees every node one at a time (1.3 s for a million-node BDD), and
+  when the garbage collector took the manager before functions of the same
+  reference cycle (after an exception, for example), it printed an
+  `AssertionError` with a dump of all its tables. faultree's managers skip
+  that check (`faultree.builder.BDD`); the memory is freed as before, and
+  the million-node teardown takes 0.09 s.
+- Gates shared by `ref` were walked again at every use when finding the
+  minimal cut sets (in the monotone check and the BDD) and when listing
+  PAND gates, which every analysis does: on a tree with 3022 refs,
+  `minimal_cut_sets()` took 29 s and now takes 0.26 s.
+- `minimal_cut_sets()` sized its counts by `max_order` even past the number
+  of events: `max_order=10**7` on a 3-event tree took 2 s and 430 MiB. The
+  order is now capped at the number of events (the result is the same,
+  `limits` still shows the value given). The CLI's `--cut-sets` and
+  `--path-sets` reject a negative MAX_ORDER as a usage error.
+- A tree whose top event has no `id` (or a null or blank one) raised a bare
+  `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
+  analyzed under the id `"None"`. Both are now a `ValueError` that names the
+  missing top-event id.
 
 ## 0.4.0 — 2026-10-08
 

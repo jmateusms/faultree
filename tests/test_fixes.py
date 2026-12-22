@@ -521,3 +521,65 @@ def test_explicit_independent_resampling_covers_equal_length_marginals():
     values = np.arange(100) / 100
     aligned = align_probabilities({"a": values, "b": values}, resample_independent=True, seed=1)
     assert not np.array_equal(aligned["a"], aligned["b"])
+
+
+class TestTopEventId(unittest.TestCase):
+    def test_missing_or_empty_top_id_is_a_value_error(self):
+        from faultree.builder import analyze
+        child = [{"id": "A", "prob": 0.1}]
+        for top in ({"gate": "OR", "children": child},
+                    {"id": None, "gate": "OR", "children": child},
+                    {"id": " ", "gate": "OR", "children": child}):
+            with self.assertRaisesRegex(ValueError, "top event needs an 'id'"):
+                analyze(top)
+
+    def test_cli_names_the_missing_top_id(self):
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump({"gate": "OR", "children": [{"id": "A", "prob": 0.1}]}, fh)
+        try:
+            run = subprocess.run([sys.executable, "-m", "faultree", fh.name],
+                                 capture_output=True, text=True)
+        finally:
+            os.unlink(fh.name)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("top event needs an 'id'", run.stderr)
+
+
+
+class TestGateNames(unittest.TestCase):
+    def test_unknown_gate_names_get_a_hint(self):
+        from faultree.builder import analyze
+        for gate, hint in [("or", "did you mean 'OR'"), ("k_of_n", "did you mean 'K_OF_N'"),
+                           ("Pand", "did you mean 'PAND'"), ("NAND", "the gates are AND, OR")]:
+            tree = {"id": "T", "gate": gate, "k": 1, "children": [{"id": "A", "prob": 0.1}]}
+            with self.subTest(gate=gate), self.assertRaisesRegex(
+                    ValueError, f"Unsupported gate: {gate} .*{hint}"):
+                analyze(tree)
+
+
+class TestBddTeardown(unittest.TestCase):
+    def test_a_manager_collected_with_its_functions_is_quiet(self):
+        import gc
+        import sys
+        from faultree.builder import compile_tree
+        tree = {"id": "T", "gate": "OR", "children": [
+            {"id": "A", "prob": 0.1},
+            {"id": "G", "gate": "AND", "children": [{"id": "B", "prob": 0.2}, {"id": "C", "prob": 0.3}]}]}
+        raised = []
+        hook, sys.unraisablehook = sys.unraisablehook, raised.append
+        try:
+            for order in range(4):
+                compiled = compile_tree(tree)
+                # One reference cycle that holds the manager and its functions,
+                # as an exception's traceback does: the collector may finalize
+                # the manager first, which made dd assert and dump its tables.
+                cycle = [compiled.top, compiled, compiled.bdd][::1 if order % 2 else -1]
+                cycle.append(cycle)
+                del compiled, cycle
+                gc.collect()
+        finally:
+            sys.unraisablehook = hook
+        self.assertEqual([repr(r.exc_value) for r in raised], [])
