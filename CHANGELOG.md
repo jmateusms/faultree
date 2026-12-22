@@ -66,6 +66,20 @@
   is left out.
 
 ### Changed
+- `minimal_cut_sets()` computes the minimal cut sets from the BDD (Rauzy's
+  minimal solutions, as a zero-suppressed BDD), exactly up to `max_order`,
+  for trees of any number of events; the CLI's `--cut-sets` and the GUI use
+  it. Where the bounded enumeration was complete the list is the same. It
+  was not complete for `examples/kn_big.json`, which has 169 minimal cut
+  sets: the enumeration listed 69 before its 10 000-candidate cap, and it
+  rejected trees of more than 32 basic events (the GUI showed no cut sets
+  for them). New result fields: `method`, `complete_to_order` (the order up
+  to which an incomplete list holds every set) and `count_by_order` (the
+  number of minimal cut sets of each order up to `max_order`, listed or
+  not). With more than `max_sets` sets, the first `max_sets` in the list's
+  order are kept, as before. The enumeration remains as
+  `method="enumeration"`; `max_candidates` and `max_basic_events` apply
+  only to it, and `candidates_checked` is `None` for the BDD method.
 - `analyze()` computes the conditional Q of every basic event, and from it
   Birnbaum, criticality, RAW and RRW, in one bottom-up and one top-down pass
   over the BDD instead of one restriction and one model count per event and

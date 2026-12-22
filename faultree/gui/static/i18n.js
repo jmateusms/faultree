@@ -280,7 +280,7 @@ const D = {
   "cuts.complete": ["complete", "completo"],
   "cuts.truncated": ["incomplete", "incompleto"],
   "cuts.completeHint": ["The list has every minimal cut set: together they reproduce the top event exactly.", "A lista tem todos os cortes mínimos: juntos eles reproduzem o evento de topo exatamente."],
-  "cuts.truncatedHint": ["The enumeration stopped ({reason}): there are more minimal cut sets than the ones listed.", "A enumeração parou ({reason}): há mais cortes mínimos do que os listados."],
+  "cuts.truncatedHint": ["The list stops ({reason}): there are more minimal cut sets than the ones listed.", "A lista para ({reason}): há mais cortes mínimos do que os listados."],
   "cuts.reason.max_order": ["maximum order reached", "ordem máxima atingida"],
   "cuts.reason.max_candidates": ["candidate limit reached", "limite de candidatos atingido"],
   "cuts.reason.max_sets": ["limit on the number of sets reached", "limite de número de cortes atingido"],
