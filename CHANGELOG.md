@@ -123,6 +123,13 @@
 - An unknown gate name gave only `Unsupported gate: or`. The error now
   says that gate names are upper case and suggests `OR` (likewise for
   `k_of_n`, `pand`...), or lists the gates.
+- dd's BDD manager checks at teardown that no node is still referenced:
+  it frees every node one at a time (1.3 s for a million-node BDD), and
+  when the garbage collector took the manager before functions of the same
+  reference cycle (after an exception, for example), it printed an
+  `AssertionError` with a dump of all its tables. faultree's managers skip
+  that check (`faultree.builder.BDD`); the memory is freed as before, and
+  the million-node teardown takes 0.09 s.
 - A tree whose top event has no `id` (or a null or blank one) raised a bare
   `KeyError: 'id'` (the CLI printed `Error: 'id'`), and `"id": null` was
   analyzed under the id `"None"`. Both are now a `ValueError` that names the
