@@ -481,13 +481,17 @@ validation, server behavior).
 - Assumes independent basic events.
 - Variable ordering is based on traversal order unless specified with
   `--ordering` (which must cover all basic events).
-- The tree walks use explicit stacks, so the nesting depth of a tree is not
-  bounded by Python's recursion limit (a chain of 5000 nested gates is
-  tested). The `dd` library's BDD recurses once per variable level;
-  faultree raises the recursion limit around it, and on Python 3.10 keeps it
-  within the C stack (about 6000 events in one gate with an 8 MiB stack).
-  Tree files are read with Python's `json` module, which on Python 3.10
-  stops at about 500 nested gates.
+- The tree walks use explicit stacks, so in the Python API the nesting
+  depth of a tree is not bounded by Python's recursion limit: chains of 5000
+  nested gates are tested in the recursive and flat formats, repeated
+  literally, as PAND inputs and through `tree_to_rbd()`/`rbd_to_tree()`.
+  The `dd` library's BDD recurses once per variable level; faultree raises
+  the recursion limit around it, and on Python 3.10 keeps it within the C
+  stack (about 6000 events in one gate with an 8 MiB stack).
+- Files and requests (CLI, GUI, API server) go through Python's `json`
+  module, which has its own nesting limit: about 500 nested gates on
+  Python 3.10; on 3.12 about 5000 to read, and 500 for indented output such
+  as `--to-rbd`.
 
 ### Minimal cut sets
 

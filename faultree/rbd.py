@@ -44,7 +44,7 @@ take ``id`` (optional: an unnamed group gets ``<parent id>.<position>``),
 (``note``, ``mission_time``, ``time_unit``, ``prob_file``...).
 """
 from copy import deepcopy
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Generator, Optional, Set
 
 #: RBD group structures and the fault-tree gate each one becomes.
 STRUCTURES = {"series": "OR", "parallel": "AND", "k_of_n": "K_OF_N"}
@@ -87,23 +87,29 @@ def _item_type(item: Any, where: str) -> str:
 
 def _explicit_ids(item: Any, found: Set[str]) -> None:
     """Every id written in the diagram, fault-tree blocks included."""
-    if not isinstance(item, dict):
-        return
-    if "id" in item:
-        found.add(str(item["id"]))
-    for key in ("blocks", "children"):
-        for child in item.get(key) or []:
-            _explicit_ids(child, found)
-    _explicit_ids(item.get("fault_tree"), found)
+    stack = [item]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, dict):
+            continue
+        if "id" in item:
+            found.add(str(item["id"]))
+        stack.append(item.get("fault_tree"))
+        for key in ("children", "blocks"):
+            stack.extend(reversed(item.get(key) or []))
 
 
 def _holds_rbd(node: Any) -> bool:
     """Whether a fault-tree node holds RBD items (groups, blocks, switches)."""
-    if not isinstance(node, dict):
-        return False
-    if is_rbd(node) or {"structure", "blocks", "switch"} & set(node):
-        return True
-    return any(_holds_rbd(child) for child in node.get("children") or [])
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        if is_rbd(node) or {"structure", "blocks", "switch"} & set(node):
+            return True
+        stack.extend(node.get("children") or [])
+    return False
 
 
 def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
@@ -112,6 +118,7 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
     The result is a recursive faultree tree, ready for :func:`normalize_tree`
     and every analysis. Ids are kept, so results, cut sets and importance
     refer to the diagram's blocks and groups."""
+    from .builder import copy_tree, run_nested
     if not is_rbd(rbd):
         raise ValueError("An RBD must be a JSON object with \"model\": \"rbd\"")
     explicit: Set[str] = set()
@@ -132,7 +139,8 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
         generated[gid] = (parent, index)
         return gid
 
-    def convert(item: Any, parent: Optional[str], index: int, where: str) -> Dict[str, Any]:
+    # Generators run by run_nested: each yields its inner calls.
+    def convert(item: Any, parent: Optional[str], index: int, where: str) -> Generator:
         kind = _item_type(item, where)
         if kind == "ref":
             if parent is None:
@@ -153,9 +161,9 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
                 raise ValueError(
                     f"'fault_tree' at {where} must be a recursive fault-tree node, "
                     "without RBD groups, blocks or switches inside")
-            return deepcopy(node)
+            return copy_tree(node)
         if kind == "structure":
-            return convert_group(item, parent, index, where)
+            return (yield convert_group(item, parent, index, where))
         if "id" not in item:
             raise ValueError(f"RBD block at {where} has no 'id'")
         node = {"id": item["id"]}
@@ -184,7 +192,7 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
         return node
 
     def convert_group(item: Dict[str, Any], parent: Optional[str], index: int,
-                      where: str) -> Dict[str, Any]:
+                      where: str) -> Generator:
         structure = item["structure"]
         if structure not in STRUCTURES:
             raise ValueError(
@@ -194,8 +202,9 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(blocks, list) or not blocks:
             raise ValueError(f"RBD {structure} group at {where} needs a non-empty 'blocks' list")
         gid = group_id(item, parent, index)
-        children = [convert(child, gid, i, f"{gid}.blocks[{i}]")
-                    for i, child in enumerate(blocks)]
+        children = []
+        for i, child in enumerate(blocks):
+            children.append((yield convert(child, gid, i, f"{gid}.blocks[{i}]")))
         conditions = [i for i, child in enumerate(blocks)
                       if isinstance(child, dict) and child.get("kind") == "conditioning"]
         gate = STRUCTURES[structure]
@@ -223,7 +232,7 @@ def rbd_to_tree(rbd: Dict[str, Any]) -> Dict[str, Any]:
         node["children"] = children
         return node
 
-    return convert(rbd, None, 0, "root")
+    return run_nested(convert(rbd, None, 0, "root"))
 
 
 def tree_to_rbd(tree: Dict[str, Any]) -> Dict[str, Any]:
@@ -233,7 +242,7 @@ def tree_to_rbd(tree: Dict[str, Any]) -> Dict[str, Any]:
     XOR and PAND gates, and a K_OF_N gate with k = 0 (always failed), have no
     block structure; they become ``{"fault_tree": node}`` blocks holding the
     gate and everything under it."""
-    from .builder import _gate_semantics, _is_leaf, normalize_tree
+    from .builder import _gate_semantics, _is_leaf, normalize_tree, run_nested
     normalized = normalize_tree(tree)
     if normalized.get("id") is None:
         raise ValueError("The top event needs an 'id' (the RBD's top group takes it)")
@@ -251,15 +260,18 @@ def tree_to_rbd(tree: Dict[str, Any]) -> Dict[str, Any]:
         written.add(str(nid))
         return True
 
-    def verbatim(node: Dict[str, Any]) -> Dict[str, Any]:
+    # Generators run by run_nested: each yields its inner calls.
+    def verbatim(node: Dict[str, Any]) -> Generator:
         if "ref" in node or not first(node):
             return {"ref": node.get("ref", node.get("id"))}
         out = {k: deepcopy(v) for k, v in node.items() if k != "children"}
         if "children" in node:
-            out["children"] = [verbatim(child) for child in node["children"]]
+            out["children"] = []
+            for child in node["children"]:
+                out["children"].append((yield verbatim(child)))
         return out
 
-    def convert(node: Dict[str, Any]) -> Dict[str, Any]:
+    def convert(node: Dict[str, Any]) -> Generator:
         if "ref" in node:
             return {"ref": node["ref"]}
         if _is_leaf(node):
@@ -287,7 +299,7 @@ def tree_to_rbd(tree: Dict[str, Any]) -> Dict[str, Any]:
         if gate in ("XOR", "PAND") or (gate == "K_OF_N" and k == 0):
             if node.get("id") is not None:
                 written.discard(str(node["id"]))
-            return {"fault_tree": verbatim(node)}
+            return {"fault_tree": (yield verbatim(node))}
         structure = {"OR": "series", "AND": "parallel", "INHIBIT": "parallel",
                      "K_OF_N": "k_of_n"}.get(gate)
         if structure is None:
@@ -298,7 +310,9 @@ def tree_to_rbd(tree: Dict[str, Any]) -> Dict[str, Any]:
         item["structure"] = structure
         if gate == "K_OF_N":
             item["k"] = len(children) - k + 1
-        item["blocks"] = [convert(child) for child in children]
+        item["blocks"] = []
+        for child in children:
+            item["blocks"].append((yield convert(child)))
         return item
 
-    return {"model": "rbd", **convert(normalized)}
+    return {"model": "rbd", **run_nested(convert(normalized))}
