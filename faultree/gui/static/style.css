@@ -195,6 +195,14 @@ svg .nd.twin .twinRing, svg .nd.twinSel .twinRing { visibility: visible; }
 .gear { font-size: 15px; width: 30px; }
 .dlg { border: 0; border-radius: 10px; padding: 16px 20px 12px; width: min(600px, calc(100vw - 32px)); background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px rgba(0, 0, 0, .1), 0 10px 40px #0003; }
 .dlg::backdrop { background: #2B2B2B55; }
+.dlg, .dlg::backdrop { transition-property: opacity, translate, overlay, display; transition-duration: 150ms; transition-timing-function: ease-out; transition-behavior: allow-discrete; }
+.dlg:not([open]), .dlg:not([open])::backdrop { opacity: 0; }
+.dlg[open], .dlg[open]::backdrop { transition-duration: 200ms; }
+@starting-style { .dlg[open], .dlg[open]::backdrop { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .dlg:not([open]) { translate: 0 4px; }
+  @starting-style { .dlg[open] { translate: 0 8px; } }
+}
 .dlg h2 { margin: 0 0 10px; font-size: 17px; }
 .dlg fieldset { border: 1px solid var(--rule); border-radius: 8px; margin: 0 0 12px; padding: 6px 12px 10px; }
 .dlg legend { font-weight: 700; font-size: 13.5px; padding: 0 4px; }
