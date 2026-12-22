@@ -212,6 +212,20 @@ def test_cli_cut_sets_accepts_file_after_flag_and_rejects_reliability():
     assert "--reliability" in rejected.stderr
 
 
+def test_cli_set_orders_reject_negative_and_take_huge_values():
+    def run(*args):
+        return subprocess.run([sys.executable, "-m", "faultree", "examples/basic_tree.json", *args],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+
+    for flag in ("--cut-sets", "--path-sets"):
+        negative = run(flag, "-1")
+        assert negative.returncode == 2
+        assert f"argument {flag}: MAX_ORDER must be 0 or more, got -1" in negative.stderr
+        huge = run(flag, str(10 ** 20))
+        assert huge.returncode == 0, huge.stderr
+        assert json.loads(huge.stdout)["complete"]
+
+
 def test_cli_reports_missing_excel_extra_without_traceback(tmp_path, monkeypatch, capsys):
     from faultree import cli
 
